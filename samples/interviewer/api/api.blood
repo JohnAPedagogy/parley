@@ -1,0 +1,221 @@
+namespace interview_api
+
+// The interview routes. Everything else is answered by parley.server.
+
+pub struct Setup {
+    pub limits: parley.server.Limits
+    /// Folders that records may be written to, under a name.
+    pub destinations: Vec<parley.server.Named> = []
+}
+
+/// The interviews that are going on and the records of finished ones, in memory.
+pub shareable service Desk {
+    fn add_session(state: interview.SessionState) -> str
+    // A session is taken out while a request uses it, so that it has one turn at a time.
+    fn take_session(id: str) -> Option<interview.SessionState>
+    fn keep_session(id: str, state: interview.SessionState)
+    fn add_record(record: interview.Record) -> str
+    fn record(id: str) -> Option<interview.Record>
+}
+
+priv struct Held {
+    sessions: Map<str, interview.SessionState> = Map.new<str, interview.SessionState>()
+    records: Map<str, interview.Record> = Map.new<str, interview.Record>()
+    made: u64 = 0
+}
+
+pub layer Desk.Memory: Desk {
+    let held: std.sync.Mutex<Held> = std.sync.Mutex.new(Held {})
+    fn add_session(state: interview.SessionState) -> str {
+        held.with { mut h =>
+            h.made += 1
+            let id = "int_${h.made}"
+            h.sessions.insert(id.clone(), state.clone())
+            id
+        }
+    }
+    fn take_session(id: str) -> Option<interview.SessionState> { held.with { mut h => h.sessions.remove(id) } }
+    fn keep_session(id: str, state: interview.SessionState) { held.with { mut h => h.sessions.insert(id.clone(), state.clone()) } }
+    fn add_record(record: interview.Record) -> str {
+        held.with { mut h =>
+            let id = "rec_${h.records.len() + 1}"
+            h.records.insert(id.clone(), record.clone())
+            id
+        }
+    }
+    fn record(id: str) -> Option<interview.Record> { held.with { mut h => h.records.get_cloned(id) } }
+}
+
+@derive(std.Json)
+struct PlanBody { about: str, language: Option<str>, consent: Option<bool> }
+
+@derive(std.Json)
+struct TextBody { text: str }
+
+@derive(std.Json)
+struct QuestionBody { question: str }
+
+@derive(std.Json)
+struct EndingBody { ending: str }
+
+@derive(std.Json)
+struct ExportBody { destination_id: str }
+
+@derive(std.Json)
+struct Problem { code: str, message: str, request_id: str }
+
+@derive(std.Json)
+struct Made { interview_id: str }
+
+@derive(std.Json)
+struct RecordMade { record_id: str, ending: str }
+
+@derive(std.Json)
+struct Text { text: str }
+
+@derive(std.Json)
+struct Added { added: bool }
+
+@derive(std.Json)
+struct Answers { answers: Vec<interview.Exchange> }
+
+priv fn json(status: u16, body: str, location: str = "") -> parley.server.Response {
+    parley.server.Response { status: status, content_type: "application/json", body: std.bytes.of_str(body), location: location.clone() }
+}
+
+priv fn problem(status: u16, code: str, message: str) -> parley.server.Response needs { parley.server.Store } {
+    json(status, std.json.encode(Problem { code: code.clone(), message: message.clone(), request_id: parley.server.Store.request_id() }))
+}
+
+priv fn empty() -> parley.server.Response { parley.server.Response { status: 204, content_type: "application/json", body: [] } }
+
+priv fn nothing() -> parley.server.Response needs { parley.server.Store } { problem(404, "not_found", "There is no such resource.") }
+
+priv fn unreadable() -> parley.server.Response needs { parley.server.Store } { problem(400, "bad_request", "The body is not what this route takes.") }
+
+// The messages carry no answer text, so that nothing a candidate said reaches an error or a log.
+priv fn broken() -> parley.server.Response needs { parley.server.Store } { problem(500, "engine_error", "The interview could not go on.") }
+
+/// The answer to a request, for the interview routes and for every route of parley.server.
+pub fn answer(req: parley.server.Request, setup: Setup) -> parley.server.Response needs { parley.Speech, parley.server.Store, Desk, interview.Mind, std.Log, std.sys.Fs } {
+    let parts = req.path.split("/")
+    let mine = parts.len() >= 3 && (parts[2] == "interviews" || parts[2] == "interview-runs" || parts[2] == "records")
+    // parley.server also checks the token and the size, so a refused request goes to it whatever its path.
+    if !mine || req.token != setup.limits.token || req.body.len() > setup.limits.body_bytes { return parley.server.answer(req, setup.limits) }
+    match parts[2] {
+        "interview-runs" => {
+            if parts.len() == 3 && req.method == "POST" { return whole(req, setup) }
+        }
+        "interviews" => {
+            if parts.len() == 3 && req.method == "POST" { return start(req, setup) }
+            if parts.len() == 4 && req.method == "DELETE" {
+                if Desk.take_session(parts[3]) is .Some(state) { interview.Session.close(interview.Session.resume(move state)) }
+                return empty()
+            }
+            if parts.len() == 5 { return step(req, parts[3], parts[4]) }
+        }
+        _ => {
+            if parts.len() == 5 && req.method == "POST" { return about_record(req, parts[3], parts[4], setup) }
+        }
+    }
+    nothing()
+}
+
+// The plan in a request, if the candidate agreed to be recorded.
+priv fn plan_of(req: parley.server.Request) -> Result<interview.Plan, bool> {
+    let body = try { std.json.decode_bytes<PlanBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return .Err(false) }
+    if !(body.consent ?? false) { return .Err(true) }
+    .Ok(interview.Plan { about: body.about.clone(), language: body.language ?? "en", interrupt: false })
+}
+
+priv fn no_plan(consent_missing: bool) -> parley.server.Response needs { parley.server.Store } {
+    if consent_missing { problem(422, "consent_needed", "The candidate's consent to be recorded is needed.") } else { unreadable() }
+}
+
+priv fn microphone_closed() -> parley.server.Response needs { parley.server.Store } {
+    problem(403, "forbidden", "The server's microphone and loudspeaker may not be used.")
+}
+
+priv fn whole(req: parley.server.Request, setup: Setup) -> parley.server.Response needs { parley.Speech, parley.server.Store, Desk, interview.Mind, std.Log } {
+    if !setup.limits.devices { return microphone_closed() }
+    let plan = match plan_of(req) {
+        .Ok(p) => p.clone()
+        .Err(consent_missing) => return no_plan(consent_missing)
+    }
+    let record: Option<interview.Record> = try interview.run(plan)
+    let .Some(record) = move record else { return broken() }
+    let ending = "${record.ending}"
+    let id = Desk.add_record(record)
+    json(201, std.json.encode(RecordMade { record_id: id.clone(), ending: move ending }), "/v1/records/$id")
+}
+
+priv fn start(req: parley.server.Request, setup: Setup) -> parley.server.Response needs { parley.Speech, parley.server.Store, Desk, std.Log } {
+    if !setup.limits.devices { return microphone_closed() }
+    let plan = match plan_of(req) {
+        .Ok(p) => p.clone()
+        .Err(consent_missing) => return no_plan(consent_missing)
+    }
+    try {
+        let session = interview.Session.start(plan)?
+        let id = Desk.add_session(interview.Session.suspend(move session))
+        json(201, std.json.encode(Made { interview_id: id.clone() }), "/v1/interviews/$id")
+    } catch { _ => broken() }
+}
+
+priv fn step(req: parley.server.Request, id: str, action: str) -> parley.server.Response needs { parley.Speech, parley.server.Store, Desk, std.Log } {
+    let wanted = match action {
+        "say" | "ask" | "more" | "records" => "POST"
+        "answers" => "GET"
+        _ => return nothing()
+    }
+    if req.method != wanted { return problem(405, "method_not_allowed", "This route takes another method.") }
+    let .Some(state) = Desk.take_session(id) else { return nothing() }
+    let session = interview.Session.resume(move state)
+    let response = try { turn(req, action, mut session)? } catch { _ => broken() }
+    Desk.keep_session(id, interview.Session.suspend(move session))
+    response
+}
+
+priv fn turn(req: parley.server.Request, action: str, mut session: interview.Session) -> parley.server.Response needs { parley.Speech, parley.server.Store, Desk, std.Log } fails { parley.Failure } {
+    match action {
+        "say" => {
+            let body = try { std.json.decode_bytes<TextBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return unreadable() }
+            session.say(body.text)?
+            empty()
+        }
+        "ask" => {
+            let body = try { std.json.decode_bytes<QuestionBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return unreadable() }
+            json(200, std.json.encode(Text { text: session.ask(body.question)? }))
+        }
+        "more" => json(200, std.json.encode(Added { added: session.more()? }))
+        "answers" => json(200, std.json.encode(Answers { answers: session.so_far() }))
+        _ => {
+            let body = try { std.json.decode_bytes<EndingBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return unreadable() }
+            let ending = match body.ending {
+                "complete" => interview.Ending.Complete
+                "stopped" => interview.Ending.Stopped
+                "line_lost" => interview.Ending.LineLost
+                _ => return problem(422, "invalid_value", "ending is complete, stopped or line_lost.")
+            }
+            let record = session.record(move ending)
+            let how = "${record.ending}"
+            let id = Desk.add_record(record)
+            json(201, std.json.encode(RecordMade { record_id: id.clone(), ending: move how }), "/v1/records/$id")
+        }
+    }
+}
+
+priv fn about_record(req: parley.server.Request, id: str, action: str, setup: Setup) -> parley.server.Response needs { parley.Speech, parley.server.Store, Desk, std.sys.Fs } {
+    if action != "careful" && action != "exports" { return nothing() }
+    let .Some(record) = Desk.record(id) else { return nothing() }
+    if action == "careful" {
+        return try { json(200, std.json.encode(Answers { answers: record.careful()? })) } catch { _ => broken() }
+    }
+    let body = try { std.json.decode_bytes<ExportBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return unreadable() }
+    let folder = ""
+    for d in setup.destinations { if d.id == body.destination_id { folder = d.path.clone() } }
+    if folder.is_empty() { return nothing() }
+    let saved: Option<()> = try record.save("$folder/$id")
+    if saved.is_none() { return problem(500, "not_saved", "The record could not be written.") }
+    json(201, "{\"record_id\":\"$id\"}")
+}

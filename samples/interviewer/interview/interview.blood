@@ -89,6 +89,27 @@ pub linear struct Session {
     priv wording: Wording
 }
 
+/// An interview that is put aside, for a program that holds many between one request and the next.
+pub struct SessionState {
+    priv talk: parley.TalkState
+    priv exchanges: Vec<Exchange>
+    priv sounds: Vec<parley.Sound>
+    priv language: str
+    priv wording: Wording
+}
+
+/// Puts an interview aside. The microphone stays open until `resume` and `close`.
+pub fn Session.suspend(move s: Session) -> SessionState {
+    let Session { talk, exchanges, sounds, language, wording } = s
+    SessionState { talk: parley.Talk.suspend(move talk), exchanges: move exchanges, sounds: move sounds, language: move language, wording: move wording }
+}
+
+/// Takes up an interview that was put aside.
+pub fn Session.resume(move state: SessionState) -> Session {
+    let SessionState { talk, exchanges, sounds, language, wording } = state
+    Session { talk: parley.Talk.resume(move talk), exchanges: move exchanges, sounds: move sounds, language: move language, wording: move wording }
+}
+
 /// Opens the microphone and the voice.
 pub fn Session.start(plan: Plan) -> Session needs { parley.Speech, std.Log } fails { parley.Failure } {
     let manner = parley.Manner {

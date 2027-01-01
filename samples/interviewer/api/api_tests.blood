@@ -1,0 +1,40 @@
+namespace interview_api
+
+priv fn setup() -> Setup {
+    Setup { limits: parley.server.Limits { token: "secret", devices: true }, destinations: [parley.server.Named { id: "reports", path: "never-written" }] }
+}
+
+priv fn call(method: str, path: str, json: str) -> parley.server.Response needs { parley.Speech, parley.server.Store, Desk, interview.Mind, std.Log, std.sys.Fs } {
+    answer(parley.server.Request { method: method.clone(), path: path.clone(), query: "", token: "secret", body: std.bytes.of_str(json) }, setup())
+}
+
+priv fn words(r: parley.server.Response) -> str { std.text.from_utf8_slice(r.body.view_of()) catch { std.Malformed { .. } => "" } }
+
+test "an interview is held a step at a time" {
+    provide { std.sys.Host } { provide { parley.Speech.Scripted(["I run clusters."]), parley.server.Store.Memory, Desk.Memory, interview.Mind.Fixed([], "Bye."), std.Log.Null } {
+        assert call("POST", "/v1/interviews", "{\"about\":\"Platform engineer.\"}").status == 422
+        let made = call("POST", "/v1/interviews", "{\"about\":\"Platform engineer.\",\"consent\":true}")
+        assert made.status == 201 && made.location == "/v1/interviews/int_1"
+        assert call("POST", "/v1/interviews/int_1/say", "{\"text\":\"Hello\"}").status == 204
+        assert words(call("POST", "/v1/interviews/int_1/ask", "{\"question\":\"What do you do?\"}")) == "{\"text\":\"I run clusters.\"}"
+        assert words(call("POST", "/v1/interviews/int_1/more", "{}")) == "{\"added\":false}"
+        assert words(call("GET", "/v1/interviews/int_1/answers", "")).contains("What do you do?")
+        let record = call("POST", "/v1/interviews/int_1/records", "{\"ending\":\"complete\"}")
+        assert record.status == 201 && record.location == "/v1/records/rec_1"
+        assert call("DELETE", "/v1/interviews/int_1", "").status == 204
+        assert call("DELETE", "/v1/interviews/int_1", "").status == 204
+        assert call("POST", "/v1/interviews/int_1/more", "{}").status == 404
+        assert words(call("POST", "/v1/records/rec_1/careful", "{}")).contains("What do you do?")
+        assert call("POST", "/v1/records/rec_1/exports", "{\"destination_id\":\"../x\"}").status == 404
+    } }
+}
+
+test "a whole interview gives a record, and other routes still work" {
+    provide { std.sys.Host } { provide { parley.Speech.Scripted(["I run clusters."]), parley.server.Store.Memory, Desk.Memory, interview.Mind.Fixed(["What do you do?"], "Bye."), std.Log.Null } {
+        let made = call("POST", "/v1/interview-runs", "{\"about\":\"Platform engineer.\",\"consent\":true}")
+        assert made.status == 201 && words(made).contains("rec_1") && words(made).contains("Complete")
+        assert call("GET", "/v1/languages", "").status == 200
+        let shut = answer(parley.server.Request { method: "POST", path: "/v1/interview-runs", query: "", token: "wrong", body: [] }, setup())
+        assert shut.status == 401
+    } }
+}
