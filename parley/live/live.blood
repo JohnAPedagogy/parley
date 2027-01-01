@@ -24,6 +24,8 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
 
     fn turn_finished(sound: Sound) -> f64 fails { Failure } { turn_score(turn_model, setup, sound)? }
 
+    fn echo_cancelled() -> bool { Device.cancels_echo() }
+
     let replies: std.sync.Mutex<Map<u32, Replying>> = std.sync.Mutex.new(Map.new<u32, Replying>())
     let reply_numbers: std.sync.Mutex<u32> = std.sync.Mutex.new(0u32)
 

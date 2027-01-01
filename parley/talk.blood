@@ -1,0 +1,499 @@
+namespace parley
+
+/// How to tell that a person has finished answering.
+@derive(Copy)
+pub enum Finish {
+    Smart
+    Pause { ms: u64 }
+}
+
+/// How a conversation is held: how to listen and speak, when an answer is finished, and what to do when it is not
+/// understood.
+pub struct Manner {
+    pub hearing: Hearing = Hearing {}
+    pub voice: Voice = Voice {}
+    pub finish: Finish = .Smart
+    /// Let the person talk over the voice. Needs echo cancellation.
+    pub interrupt: bool = false
+    /// How long to wait for an answer to begin.
+    pub give_up_ms: u64 = 30000
+    /// Phrases that end the conversation at any time, such as "cancel".
+    pub stop_phrases: Vec<str> = []
+    /// What `confirm` takes as yes and as no. Change them together with the language.
+    pub yes: Vec<str> = ["yes", "yeah", "yep", "correct", "that's right", "sure", "affirmative", "okay", "please do", "do it"]
+    pub no: Vec<str> = ["no", "nope", "incorrect", "that's wrong", "negative", "cancel", "don't do it", "stop"]
+    /// Said before a question is asked again.
+    pub sorry: str = "Sorry, I didn't catch that."
+    /// How near in meaning speech must be to a phrase, and to one of several choices. 1 is the same.
+    pub phrase_match: f64 = 0.7
+    pub choice_match: f64 = 0.55
+    /// How often to ask before giving up, when no choice matches.
+    pub tries: u32 = 3
+}
+
+/// What a person said, as text and as sound. The text is empty if nobody spoke.
+pub struct Answer {
+    pub text: str
+    pub sound: Sound
+}
+
+/// A spoken conversation with one person. It must be closed, which releases the microphone.
+pub linear struct Talk {
+    priv ears: u32
+    priv manner: Manner
+    /// What was added while nothing was being asked.
+    priv early: Vec<Line>
+    /// The start of the next answer, heard while the assistant was speaking.
+    priv begun: Vec<Line>
+    /// An answer that matched nothing, which `listen` still gives.
+    priv held: Vec<Line>
+}
+
+/// Starts a conversation.
+pub fn Talk.open(move manner: Manner = Manner {}) -> Talk needs { Speech, std.Log } fails { Failure } {
+    let ears = Speech.ears_open(manner.hearing, true)?
+    if manner.interrupt && !Speech.echo_cancelled() {
+        Speech.ears_close(ears)
+        fail Failure.Unsupported { what: "talking over the voice needs a microphone that cancels echo" }
+    }
+    Talk { ears: ears, manner: move manner, early: [], begun: [], held: [] }
+}
+
+/// Ends the conversation.
+pub fn Talk.close(move t: Talk) needs { Speech } {
+    let Talk { ears, manner, early, begun, held } = t
+    Speech.ears_close(ears)
+}
+
+// The text as it is compared: small letters, no punctuation, single spaces.
+priv fn normal(text: str) -> str {
+    let out = std.text.ascii_lower_str(text)
+    for mark in [".", ",", "!", "?", "\"", "'", ";", ":"] { out = out.replace(mark, "") }
+    let words: Vec<str> = []
+    for w in out.split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+    std.text.join(words, " ")
+}
+
+priv fn holds_words(text: str, phrase: str) -> bool { " $text ".contains(" $phrase ") }
+
+// How near two texts are in meaning. Without the model for meaning, nothing is near.
+priv fn likeness(a: str, b: str) -> f64 needs { Speech, std.Log } fails { Failure } {
+    try { nearness(meaning(a)?, meaning(b)?) } catch {
+        Failure.NoModel { name, fix } => 0.0
+        e => fail e.clone()
+    }
+}
+
+// Whether the text is the phrase, in words or in meaning.
+priv fn says(text: str, phrase: str, match_at: f64) -> bool needs { Speech, std.Log } fails { Failure } {
+    if normal(text) == normal(phrase) { return true }
+    likeness(text, phrase)? >= match_at
+}
+
+// Ends the conversation if a line is a stop phrase.
+priv fn check_stop(manner: Manner, line: str) needs { Speech, std.Log } fails { Failure } {
+    for phrase in manner.stop_phrases {
+        if says(line, phrase, manner.phrase_match)? { fail Failure.Stopped { phrase: phrase.clone() } }
+    }
+}
+
+priv fn answer_of(lines: Vec<Line>) -> Answer {
+    let text = ""
+    let samples: Vec<f32> = []
+    let rate: u32 = 16000
+    for line in lines {
+        if line.text.is_empty() { continue }
+        if !text.is_empty() { text.push(" ") }
+        text.push(line.text)
+        rate = line.sound.rate
+        for x in line.sound.samples { samples.push(x) }
+    }
+    Answer { text: text, sound: Sound { samples: samples, rate: rate } }
+}
+
+priv fn copy_line(line: Line) -> Line { line.clone() }
+
+// Takes what has already been said, and waits until the speaker pauses.
+priv fn drain(mut talk: Talk) needs { Speech, std.Log } fails { Failure } {
+    let open = false
+    loop () {
+        match Speech.ears_hear(talk.ears)? {
+            .Draft { line } => open = true
+            .Finished { line } => {
+                open = false
+                if !line.text.is_empty() {
+                    std.Log.info("heard: ${line.text}")
+                    check_stop(talk.manner, line.text)?
+                    talk.early.push(line.clone())
+                }
+            }
+            .Relabelled { line } => {}
+            .Waiting { at } => if !open { break }
+            .Ended => break
+        }
+        continue()
+    }
+}
+
+priv fn unmute(ears: u32) needs { Speech } { Speech.ears_mute(ears, false) }
+
+// Speaks, reading the microphone meanwhile. With `interrupt`, the voice stops as soon as words are heard.
+priv fn speak(mut talk: Talk, text: str) needs { Speech, std.Log } fails { Failure } {
+    if !talk.manner.interrupt { Speech.ears_mute(talk.ears, true) }
+    let ears = talk.ears
+    defer unmute(ears)
+    let reply = Reply.open(talk.manner.voice, true)?
+    defer Reply.close(move reply)
+    std.Log.info("said: $text")
+    reply.push(text)?
+    reply.flush()?
+    let open = false
+    loop () {
+        if !reply.is_speaking() && !open { break }
+        match Speech.ears_hear(talk.ears)? {
+            .Draft { line } => if talk.manner.interrupt { open = true }
+            .Finished { line } => if talk.manner.interrupt && !line.text.is_empty() {
+                check_stop(talk.manner, line.text)?
+                talk.begun.push(line.clone())
+                break
+            }
+            .Ended => break
+            _ => {}
+        }
+        continue()
+    }
+}
+
+/// Speaks in the conversation's voice, once the person is quiet.
+pub fn Talk.say(mut talk: Talk, text: str) needs { Speech, std.Log } fails { Failure } {
+    drain(mut talk)?
+    speak(mut talk, text)?
+}
+
+// How long a silence ends an answer, in seconds.
+priv fn longest_pause(finish: Finish) -> f64 {
+    match finish {
+        .Smart => 3.0
+        .Pause { ms } => ms.to_f64() / 1000.0
+    }
+}
+
+// Whether Smart Turn says that the answer is finished. Without its model, only silence ends an answer.
+priv fn sounds_finished(finish: Finish, lines: Vec<Line>) -> bool needs { Speech, std.Log } fails { Failure } {
+    match finish {
+        .Smart => try { turn_finished(answer_of(lines).sound)? > 0.5 } catch {
+            Failure.NoModel { name, fix } => false
+            e => fail e.clone()
+        }
+        .Pause { ms } => false
+    }
+}
+
+// Waits for one whole answer.
+priv fn hear_answer(mut talk: Talk) -> Answer needs { Speech, std.Log } fails { Failure } {
+    let lines: Vec<Line> = []
+    for line in talk.begun { lines.push(line.clone()) }
+    talk.begun.clear()
+    let draft: Option<Line> = .None
+    let began: f64 = -1.0
+    let last: f64 = 0.0
+    loop () {
+        match Speech.ears_hear(talk.ears)? {
+            .Waiting { at } => {
+                if began < 0.0 { began = at }
+                if lines.is_empty() && draft.is_none() {
+                    if at - began >= talk.manner.give_up_ms.to_f64() / 1000.0 { break }
+                } else if at - last >= longest_pause(talk.manner.finish) { break }
+            }
+            .Draft { line } => {
+                last = line.end
+                draft = .Some(line.clone())
+            }
+            .Finished { line } => {
+                draft = .None
+                if !line.text.is_empty() {
+                    std.Log.info("heard: ${line.text}")
+                    check_stop(talk.manner, line.text)?
+                    last = line.end
+                    lines.push(line.clone())
+                    if sounds_finished(talk.manner.finish, lines)? { break }
+                }
+            }
+            .Relabelled { line } => {}
+            .Ended => {
+                if lines.is_empty() && draft.is_none() { fail Failure.Ended }
+                break
+            }
+        }
+        continue()
+    }
+    if draft is .Some(line) { lines.push(line.clone()) }
+    answer_of(lines)
+}
+
+/// Waits for one whole answer.
+pub fn Talk.listen(mut talk: Talk) -> Answer needs { Speech, std.Log } fails { Failure } {
+    if !talk.held.is_empty() {
+        let answer = answer_of(talk.held)
+        talk.held.clear()
+        return answer
+    }
+    hear_answer(mut talk)?
+}
+
+/// What the person has added since the last answer. Waits only while they are speaking.
+pub fn Talk.more(mut talk: Talk) -> Answer needs { Speech, std.Log } fails { Failure } {
+    drain(mut talk)?
+    let answer = answer_of(talk.early)
+    talk.early.clear()
+    answer
+}
+
+/// Asks, then waits for the answer. `terms` are words to listen for in this answer.
+pub fn Talk.ask(mut talk: Talk, question: str, terms: Vec<str> = []) -> Answer needs { Speech, std.Log } fails { Failure } {
+    // Words from before the question are not its answer.
+    for line in talk.held { talk.early.push(line.clone()) }
+    talk.held.clear()
+    talk.say(question)?
+    if !terms.is_empty() {
+        let both: Vec<str> = terms.clone()
+        for t in talk.manner.hearing.terms { both.push(t.clone()) }
+        Speech.ears_terms(talk.ears, both, talk.manner.hearing.about)?
+    }
+    let answer = try hear_answer(mut talk)
+    if !terms.is_empty() { Speech.ears_terms(talk.ears, talk.manner.hearing.terms, talk.manner.hearing.about)? }
+    answer?
+}
+
+/// One of the options in a spoken question, with other ways to say it.
+pub struct Choice {
+    pub name: str
+    pub also: Vec<str> = []
+}
+
+/// What to expect when a person spells something.
+@derive(Copy, Eq)
+pub enum Spelling {
+    Any
+    Letters
+    Digits
+}
+
+// Which of the choices an answer names: by its words first, and then by meaning.
+priv fn chosen_of(manner: Manner, text: str, choices: Vec<Choice>) -> Option<str> needs { Speech, std.Log } fails { Failure } {
+    let said = normal(text)
+    if said.is_empty() { return .None }
+    for choice in choices {
+        if holds_words(said, normal(choice.name)) { return .Some(choice.name.clone()) }
+        for other in choice.also { if holds_words(said, normal(other)) { return .Some(choice.name.clone()) } }
+    }
+    let best: Option<str> = .None
+    let nearest = manner.choice_match
+    for choice in choices {
+        let score = likeness(text, choice.name)?
+        for other in choice.also { score = std.num.max(score, likeness(text, other)?) }
+        if score >= nearest {
+            nearest = score
+            best = .Some(choice.name.clone())
+        }
+    }
+    best
+}
+
+// Yes, no, or neither. A "no" phrase wins, so that "don't do it" is not "do it".
+priv fn verdict_of(manner: Manner, text: str) -> Option<bool> needs { Speech, std.Log } fails { Failure } {
+    let said = normal(text)
+    if said.is_empty() { return .None }
+    for phrase in manner.no { if holds_words(said, normal(phrase)) { return .Some(false) } }
+    for phrase in manner.yes { if holds_words(said, normal(phrase)) { return .Some(true) } }
+    let yes = 0.0
+    for phrase in manner.yes { yes = std.num.max(yes, likeness(text, phrase)?) }
+    let no = 0.0
+    for phrase in manner.no { no = std.num.max(no, likeness(text, phrase)?) }
+    if std.num.max(yes, no) < manner.phrase_match { return .None }
+    .Some(yes > no)
+}
+
+/// Asks for one of several choices. Asks again when the answer names none of them.
+pub fn Talk.choose(mut talk: Talk, question: str, choices: Vec<Choice>) -> str needs { Speech, std.Log } fails { Failure } {
+    let heard = ""
+    for i in 0..talk.manner.tries {
+        let prompt = if i == 0 { question.clone() } else { "${talk.manner.sorry} $question" }
+        let answer = talk.ask(prompt)?
+        if chosen_of(talk.manner, answer.text, choices)? is .Some(name) { return name.clone() }
+        heard = answer.text.clone()
+    }
+    fail Failure.NotUnderstood { heard: heard }
+}
+
+/// Asks a yes or no question.
+pub fn Talk.confirm(mut talk: Talk, question: str) -> bool needs { Speech, std.Log } fails { Failure } {
+    let heard = ""
+    for i in 0..talk.manner.tries {
+        let prompt = if i == 0 { question.clone() } else { "${talk.manner.sorry} $question" }
+        let answer = talk.ask(prompt)?
+        if verdict_of(talk.manner, answer.text)? is .Some(yes) { return yes }
+        heard = answer.text.clone()
+    }
+    fail Failure.NotUnderstood { heard: heard }
+}
+
+/// Waits for one answer, and tells which of several phrases it matches, if any.
+pub fn Talk.listen_for(mut talk: Talk, phrases: Vec<str>) -> Option<u64> needs { Speech, std.Log } fails { Failure } {
+    let answer = talk.listen()?
+    for i in 0..phrases.len() {
+        if holds_words(normal(answer.text), normal(phrases[i])) { return .Some(i) }
+    }
+    for i in 0..phrases.len() {
+        if says(answer.text, phrases[i], talk.manner.phrase_match)? { return .Some(i) }
+    }
+    // What matched nothing is still there to listen to.
+    if !answer.text.is_empty() {
+        talk.held.push(Line { text: answer.text.clone(), start: 0.0, end: 0.0, sound: Sound { samples: answer.sound.samples.clone(), rate: answer.sound.rate } })
+    }
+    .None
+}
+
+/// Waits until somebody says something with this meaning.
+pub fn Talk.wait_for(mut talk: Talk, phrase: str) needs { Speech, std.Log } fails { Failure } {
+    loop () {
+        let answer = talk.listen()?
+        if !answer.text.is_empty() && says(answer.text, phrase, talk.manner.phrase_match)? { break }
+        continue()
+    }
+}
+
+/// The text with a space after each character, so that a voice reads it one at a time.
+pub fn spell_out(text: str) -> str {
+    let parts: Vec<str> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let next = at + 1
+        while !text.is_char_boundary(next) { next += 1 }
+        parts.push(text[at..next].clone())
+        at = next
+    }
+    std.text.join(parts, " ")
+}
+
+// The words that end, empty or shorten what is being spelled, as `normal` writes them.
+priv fn ends_spelling(word: str) -> bool {
+    match word {
+        "stop" | "end" | "finish" | "finished" | "done" | "complete" | "thats it" | "submit" | "confirm" | "im done" | "all done" | "go" | "enter" => true
+        _ => false
+    }
+}
+
+priv fn empties_spelling(word: str) -> bool {
+    match word {
+        "clear" | "clear all" | "reset" | "start over" => true
+        _ => false
+    }
+}
+
+priv fn undoes_spelling(word: str) -> bool {
+    match word {
+        "undo" | "delete" | "backspace" | "back space" | "erase" | "scratch that" | "remove" => true
+        _ => false
+    }
+}
+
+// Whether a word is one character, or digits, of the kind that is expected.
+priv fn spellable(token: str, what: Spelling) -> bool {
+    if token.is_empty() { return false }
+    let digits = true
+    for i in 0..token.len() { if !(token.byte(i) >= '0' && token.byte(i) <= '9') { digits = false } }
+    if digits { return what != .Letters }
+    let single = token.is_char_boundary(1) && token.floor_char_boundary(token.len() - 1) == 0
+    if !single { return false }
+    let b = token.byte(0)
+    let letter = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+    match what {
+        .Any => true
+        .Letters => letter
+        .Digits => false
+    }
+}
+
+// A word as heard, without the punctuation around it.
+priv fn bare(word: str) -> str {
+    let out = word.clone()
+    for mark in [".", ",", "!", "?", "\"", "'"] { out = out.replace(mark, "") }
+    out
+}
+
+// The next finished line, or nothing after `give_up_ms` of silence.
+priv fn next_line(mut talk: Talk) -> Option<Line> needs { Speech, std.Log } fails { Failure } {
+    let quiet_from: f64 = -1.0
+    loop () {
+        match Speech.ears_hear(talk.ears)? {
+            .Waiting { at } => {
+                if quiet_from < 0.0 { quiet_from = at }
+                if at - quiet_from >= talk.manner.give_up_ms.to_f64() / 1000.0 { return .None }
+            }
+            .Draft { line } => quiet_from = line.end
+            .Finished { line } => if !line.text.is_empty() {
+                std.Log.info("heard: ${line.text}")
+                check_stop(talk.manner, line.text)?
+                return .Some(line.clone())
+            }
+            .Relabelled { line } => {}
+            .Ended => fail Failure.Ended
+        }
+        continue()
+    }
+    .None
+}
+
+priv fn spell_body(mut talk: Talk, question: str, what: Spelling, echo: bool) -> Answer needs { Speech, std.Log } fails { Failure } {
+    talk.say(question)?
+    let collected: Vec<str> = []
+    let sounds: Vec<Line> = []
+    let done = false
+    while !done {
+        let .Some(line) = next_line(mut talk)? else { break }
+        sounds.push(line.clone())
+        let whole = normal(line.text)
+        // A line that is one command, or else its words one by one.
+        let tokens: Vec<str> = []
+        if ends_spelling(whole) || empties_spelling(whole) || undoes_spelling(whole) {
+            tokens.push(whole.clone())
+        } else {
+            for w in line.text.split(" ") { if !bare(w).is_empty() { tokens.push(bare(w)) } }
+        }
+        let used = false
+        for token in tokens {
+            let word = normal(token)
+            if ends_spelling(word) {
+                done = true
+                used = true
+                break
+            }
+            if empties_spelling(word) {
+                collected.clear()
+                used = true
+            } else if undoes_spelling(word) {
+                used = true
+                if !collected.is_empty() {
+                    let last = collected[collected.len() - 1].clone()
+                    let _ = collected.pop() ?? ""
+                    if echo { speak(mut talk, "deleting $last")? }
+                }
+            } else if spellable(token, what) {
+                collected.push(token.clone())
+                used = true
+                if echo { speak(mut talk, token)? }
+            }
+        }
+        if !used && collected.is_empty() { talk.say(question)? }
+    }
+    Answer { text: std.text.join(collected, ""), sound: answer_of(sounds).sound }
+}
+
+/// Asks for something spelled out, such as a code or a number.
+pub fn Talk.spell(mut talk: Talk, question: str, what: Spelling = .Any, echo: bool = true) -> Answer needs { Speech, std.Log } fails { Failure } {
+    Speech.ears_spelling(talk.ears, true)?
+    let spelled = try spell_body(mut talk, question, what, echo)
+    Speech.ears_spelling(talk.ears, false)?
+    spelled?
+}

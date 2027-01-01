@@ -1,0 +1,202 @@
+namespace parley
+
+// Keeps what the log is told, so that tests can see what was said and heard.
+shareable service Said {
+    fn add(line: str)
+    fn all() -> str
+}
+
+layer Said.Kept: Said {
+    let lines: std.sync.Mutex<str> = std.sync.Mutex.new("")
+    fn add(line: str) { lines.with { mut t =>
+        t.push(line)
+        t.push("|")
+    } }
+    fn all() -> str { lines.with { mut t => t.clone() } }
+}
+
+layer std.Log.Noting: std.Log needs { Said } {
+    fn enabled(level: std.log.Level, target: str) -> bool { true }
+    fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) { Said.add(msg) }
+    fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
+}
+
+// Whether the call fails because a stop phrase was said, and which.
+priv fn stopped_by(mut talk: Talk) -> str needs { Speech, std.Log } fails { Failure } {
+    try { talk.listen()?
+        "" } catch {
+        Failure.Stopped { phrase } => phrase.clone()
+        e => fail e.clone()
+    }
+}
+
+priv fn cancels() -> Manner { Manner { stop_phrases: ["cancel", "start over"] } }
+
+test "a script of one line answers ask, and silence gives an empty answer" {
+    provide { Speech.Scripted(["Alice"]), std.Log.Null } {
+        let t = Talk.open()?
+        defer Talk.close(move t)
+        assert t.ask("Name?")?.text == "Alice"
+        assert t.ask("Anything else?")?.text == ""
+    }
+}
+
+test "a flow runs ask -> confirm(yes) -> say to completion" {
+    provide { Said.Kept } { provide { std.Log.Noting } { provide { Speech.Scripted(["Alice", "yes"]) } {
+        let t = Talk.open()?
+        defer Talk.close(move t)
+        let name = t.ask("What is your name?")?.text
+        if t.confirm("Did you say $name?")? { t.say("Hello, $name.")? }
+        assert Said.all().contains("said: Hello, Alice.|")
+        assert Said.all().contains("said: Did you say Alice?|")
+    } } }
+}
+
+test "confirm(no) takes the negative branch, and do it is not yes when don't comes first" {
+    provide { Speech.Scripted(["nope", "don't do it", "yes, please do"]), std.Log.Null } {
+        let t = Talk.open()?
+        defer Talk.close(move t)
+        assert !t.confirm("Ready?")?
+        assert !t.confirm("Ready?")?
+        assert t.confirm("Ready?")?
+    }
+}
+
+priv fn colours() -> Vec<Choice> { [Choice { name: "red", also: ["crimson"] }, Choice { name: "blue", also: ["navy"] }] }
+
+test "choose matches an option by its phrase" {
+    provide { Speech.Scripted(["I want crimson please"]), std.Log.Null } {
+        let t = Talk.open()?
+        defer Talk.close(move t)
+        assert t.choose("Pick a colour", colours())? == "red"
+    }
+}
+
+test "an unrecognized answer reprompts, then gives up past max retries" {
+    provide { Said.Kept } { provide { std.Log.Noting } { provide { Speech.Scripted(["banana", "banana"]) } {
+        let t = Talk.open(Manner { tries: 2 })?
+        defer Talk.close(move t)
+        let gave_up = try { t.confirm("Yes or no?")?
+            false } catch {
+            Failure.NotUnderstood { heard } => heard == "banana"
+            e => false
+        }
+        assert gave_up
+        assert Said.all().contains("said: Sorry, I didn't catch that. Yes or no?|")
+    } } }
+}
+
+test "a timeout counts as a miss and reprompts" {
+    provide { Said.Kept } { provide { std.Log.Noting } { provide { Speech.Scripted([]) } {
+        let t = Talk.open(Manner { tries: 2, give_up_ms: 3000 })?
+        defer Talk.close(move t)
+        let refused = try { t.choose("Name?", colours())?
+            false } catch {
+            Failure.NotUnderstood { heard } => heard == ""
+            e => false
+        }
+        assert refused
+        assert Said.all().contains("said: Name?|") && Said.all().contains("said: Sorry, I didn't catch that. Name?|")
+    } } }
+}
+
+test "the built in cancel stops the active flow, also with listen alone" {
+    provide { Speech.Scripted(["cancel", "Cancel."]), std.Log.Null } {
+        let t = Talk.open(cancels())?
+        defer Talk.close(move t)
+        let refused = try { t.ask("Name?")?
+            "" } catch {
+            Failure.Stopped { phrase } => phrase.clone()
+            e => ""
+        }
+        assert refused == "cancel"
+        assert stopped_by(mut t)? == "cancel"
+    }
+}
+
+test "the built in start over restarts the active flow" {
+    provide { Speech.Scripted(["start over", "Alice"]), std.Log.Null } {
+        let t = Talk.open(cancels())?
+        defer Talk.close(move t)
+        let first = try { t.ask("Name?")?.text } catch {
+            Failure.Stopped { phrase } => phrase.clone()
+            e => ""
+        }
+        assert first == "start over"
+        assert t.ask("Name?")?.text == "Alice"
+    }
+}
+
+test "without stop phrases cancel is an answer, and a sentence that holds one is ordinary" {
+    provide { Speech.Scripted(["cancel", "cancel my subscription tomorrow"]), std.Log.Null } {
+        let t = Talk.open()?
+        defer Talk.close(move t)
+        assert t.listen()?.text == "cancel"
+        let stopping = Talk.open(cancels())?
+        defer Talk.close(move stopping)
+        assert stopping.listen()?.text == "cancel my subscription tomorrow"
+    }
+}
+
+test "listen_for gives nothing for other speech, which listen still has" {
+    provide { Speech.Scripted(["what time is it", "play music"]), std.Log.Null } {
+        let t = Talk.open()?
+        defer Talk.close(move t)
+        assert t.listen_for(["play music", "stop music"])?.is_none()
+        assert t.listen()?.text == "what time is it"
+        let found = t.listen_for(["stop music", "play music"])?
+        assert (found ?? 9) == 1
+    }
+}
+
+test "wait_for ignores other speech, and its words are not delivered again" {
+    provide { Speech.Scripted(["hello there", "start the form", "first", "second"]), std.Log.Null } {
+        let t = Talk.open()?
+        defer Talk.close(move t)
+        t.wait_for("start the form")?
+        assert t.listen()?.text == "first"
+        assert t.listen()?.text == "second"
+    }
+}
+
+test "spellOut renders a string as space-separated characters" {
+    assert spell_out("abc") == "a b c"
+    assert spell_out("") == ""
+}
+
+test "a code is spelled with corrections" {
+    provide { Speech.Scripted(["A", "X", "undo", "7", "done"]), std.Log.Null } {
+        let t = Talk.open()?
+        defer Talk.close(move t)
+        assert t.spell("Code?", .Any, false)?.text == "A7"
+    }
+}
+
+test "spelled tokens on one line are taken one by one" {
+    provide { Speech.Scripted(["A 7 X", "done"]), std.Log.Null } {
+        let t = Talk.open()?
+        defer Talk.close(move t)
+        assert t.spell("Code?", .Any, false)?.text == "A7X"
+    }
+}
+
+test "spelling: stop, clear and undo words, and what is allowed" {
+    provide { Speech.Scripted(["1", "clear all", "2", "B", "3", "backspace", "4", "that's it"]), std.Log.Null } {
+        let t = Talk.open()?
+        defer Talk.close(move t)
+        assert t.spell("Number?", .Digits, false)?.text == "24"
+    }
+}
+
+test "spelling says each character and each deletion" {
+    provide { Said.Kept } { provide { std.Log.Noting } { provide { Speech.Scripted(["what", "Q", "remove", "R", "Done."]) } {
+        let t = Talk.open()?
+        defer Talk.close(move t)
+        assert t.spell("Letter?")?.text == "R"
+        let said = Said.all()
+        assert said.contains("said: Q|") && said.contains("said: deleting Q|") && said.contains("said: R|")
+        // The word that was no character before anything was collected made it ask again.
+        assert said.contains("said: Letter?|said: ") || said.contains("heard: what|said: Letter?|")
+    } } }
+}
