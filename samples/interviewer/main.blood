@@ -1,0 +1,44 @@
+namespace interviewer
+
+// Where the answers and the transcript are kept.
+const FOLDER: str = "interviews/ada"
+
+// Whether the Claude command line program can be run.
+priv fn claude_runs() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("claude")
+    std.sys.arg(mut cmd, "--version")
+    try { std.sys.Process.run(cmd)?
+        true } catch { _ => false }
+}
+
+/// A spoken job interview. With `--fixed` the questions are prepared ones, and no language model is used.
+pub fn main() -> u8 fails { parley.Failure, interview.NoStep, std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let fixed = args.len() > 0 && args[0] == "--fixed"
+        if !fixed && !claude_runs() {
+            std.sys.Stdio.eprintln("The program `claude` cannot be run. Install it and sign in, or start with --fixed.")
+            return 2
+        }
+        let setup = parley.Setup { models: std.sys.Env.var("PARLEY_MODELS") ?? "models" }
+        // Not every microphone can leave out the loudspeaker, so the candidate waits for the end of each question.
+        let plan = interview.Plan { about: "Platform engineer. We use Kubernetes and Ceph.", interrupt: false }
+        provide { parley.Sys } { provide { parley.Device.Windows(parley.Hardware {}), std.Log.Null } { provide { parley.Speech.Live(move setup) } {
+            if fixed {
+                let questions: Vec<str> = ["What do you do in your work now?", "Tell me about a problem that was hard to solve.", "What would you like to do next?"]
+                provide { interview.Mind.Fixed(move questions, "Thank you for your time. The interview ends here.") } {
+                    let record = interview.run(plan)?
+                    record.save(FOLDER)?
+                    std.sys.Stdio.eprintln("The interview ended: ${record.ending}. It is saved in $FOLDER.")
+                }
+            } else {
+                provide { interview.Mind.Cli(interview.MindSetup {}) } {
+                    let record = interview.run(plan)?
+                    record.save(FOLDER)?
+                    std.sys.Stdio.eprintln("The interview ended: ${record.ending}. It is saved in $FOLDER.")
+                }
+            }
+        } } }
+    }
+    0
+}

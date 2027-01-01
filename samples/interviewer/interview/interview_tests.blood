@@ -93,3 +93,33 @@ test "a second save to the same folder keeps the first" {
         }
     }
 }
+
+shareable service Heard {
+    fn add(line: str)
+    fn all() -> str
+}
+
+layer Heard.Kept: Heard {
+    let lines: std.sync.Mutex<str> = std.sync.Mutex.new("")
+    fn add(line: str) { lines.with { mut t =>
+        t.push(line)
+        t.push("|")
+    } }
+    fn all() -> str { lines.with { mut t => t.clone() } }
+}
+
+layer std.Log.Listening: std.Log needs { Heard } {
+    fn enabled(level: std.log.Level, target: str) -> bool { true }
+    fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) { Heard.add(msg) }
+    fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
+}
+
+test "the candidate is told before the first question that a machine records them" {
+    provide { Heard.Kept } { provide { std.Log.Listening } { provide { parley.Speech.Scripted(["I run clusters."]), Mind.Fixed(["What do you do?"], "Goodbye.") } {
+        let _ = run(plan())?
+        let said = Heard.all()
+        let notice = said.find("said: Hello. You are speaking with a machine, and this conversation is recorded.")?
+        assert notice < said.find("said: What do you do?")?
+    } } }
+}

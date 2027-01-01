@@ -1,0 +1,14 @@
+namespace interviewer
+
+const ENGINES: [str; 6] = ["parley.Sys", "parley.Setup", "parley.Device.Windows", "parley.Hardware", "parley.Speech.Live", "parley.Failure"]
+
+test "the sample goes through the interview wrapper" {
+    provide { std.sys.Host } {
+        let program = std.sys.Fs.read_text("samples/interviewer/main.blood")?
+        let rest = program.clone()
+        for name in ENGINES { rest = rest.replace(name, "") }
+        assert !rest.contains("parley.")
+        assert program.contains("interview.run(")
+        assert program.contains("record.save(")
+    }
+}

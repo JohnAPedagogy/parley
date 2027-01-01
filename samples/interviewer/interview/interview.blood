@@ -24,6 +24,8 @@ pub struct Wording {
     pub no: Vec<str> = ["no", "nope", "not yet", "let's go on", "carry on"]
     pub sorry: str = "Sorry, I didn't catch that."
     pub goodbye: str = "Thank you for your time. The interview ends here."
+    /// Said before the first question.
+    pub notice: str = "Hello. You are speaking with a machine, and this conversation is recorded."
 }
 
 /// One question and its answer. An empty answer means that the candidate said nothing.
@@ -218,7 +220,10 @@ pub fn run(plan: Plan) -> Record needs { parley.Speech, Mind, std.Log } fails { 
     let first = Mind.next(plan.about, plan.language, [])?
     let session = Session.start(plan)?
     defer Session.close(move session)
-    let ending = try { lead(mut session, plan.about, move first)? } catch {
+    let ending = try {
+        session.say(plan.wording.notice)?
+        lead(mut session, plan.about, move first)?
+    } catch {
         parley.Failure.Stopped { phrase } => {
             part(mut session)
             Ending.Stopped

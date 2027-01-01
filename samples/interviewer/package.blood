@@ -1,0 +1,13 @@
+/// A spoken job interview, held by the computer.
+Package {
+    name: "interviewer"
+    caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Random, .Scheduler]
+    test_caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Random, .Net, .Scheduler]
+    deps: [
+        Dep { name: "parley", allow_ffi: true, caps: [.Fs, .Env, .Clock] },
+        Dep { name: "parley.moonshine", allow_ffi: true, caps: [.Env] },
+        Dep { name: "parley.native", allow_ffi: true, caps: [.Env] },
+        Dep { name: "parley.nemo", allow_ffi: true, caps: [.Env] },
+        Dep { name: "interview", allow_ffi: true, caps: [.Fs, .Env, .Clock, .Process] },
+    ]
+}
