@@ -1,9 +1,11 @@
 namespace parley
 
 /// The real engines. Models are read from `setup.models`, opened on first use and kept open.
-pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, parley.moonshine.Library } {
+pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, parley.moonshine.Library, parley.nemo.Library } {
     // Calls to one Moonshine model wait for each other, so one lock covers the models and their key words.
     let models: std.sync.Mutex<Map<str, Opened>> = std.sync.Mutex.new(Map.new<str, Opened>())
+    // Open Parakeet models, under their file. Calls wait for each other.
+    let parakeets: std.sync.Mutex<Map<str, u64>> = std.sync.Mutex.new(Map.new<str, u64>())
     // The open voices, under their language and options.
     let speakers: std.sync.Mutex<Map<str, i32>> = std.sync.Mutex.new(Map.new<str, i32>())
 
@@ -11,7 +13,19 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, par
         if how.speakers { fail Failure.Unsupported { what: "speakers are not told apart yet" } }
         let pick = choose(setup, how, false)?
         let lines: Vec<Line> = []
-        if !sound.samples.is_empty() {
+        if !sound.samples.is_empty() && pick.model == .Parakeet {
+            let found = parakeets.with { mut open =>
+                if !open.contains(pick.path) {
+                    let handle = open_parakeet(pick, setup.graphics_card)?
+                    open.insert(pick.path.clone(), handle)
+                }
+                try parakeet_lines(open.lookup(pick.path) ?? 0, pick.name, sound, how.language)
+            }
+            match found {
+                .Ok(got) => for line in got { lines.push(line.clone()) }
+                .Err(e) => fail e
+            }
+        } else if !sound.samples.is_empty() {
             let key = opened_name(pick, how.settings)
             let found = models.with { mut open =>
                 if !open.contains(key) {

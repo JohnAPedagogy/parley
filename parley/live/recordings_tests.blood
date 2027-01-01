@@ -231,3 +231,18 @@ test "segments end at long gaps" {
     assert lines[0].text == "e e. e?" && close_to(lines[0].end, 15.0)
     assert segments(three_words(), "", 3.0).len() == 2
 }
+
+@tag("models") @timeout(ms: 600000)
+test "Parakeet transcribes bundled audio, with times that fit it" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let cities = heard("two_cities_16k.wav", Hearing {})?
+        assert cities.model == .Parakeet
+        let text = std.text.ascii_lower_str(cities.text())
+        assert text.contains("best of times")
+        assert text.contains("worst of times")
+        assert well_formed(cities)
+        // The sound lasts 44 seconds: times in the wrong unit would fall far outside it.
+        let last = cities.lines[cities.lines.len() - 1].end
+        assert last > 30.0 && last < 45.0
+    } } } }
+}

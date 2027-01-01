@@ -30,6 +30,14 @@ priv fn open_moonshine(pick: Pick, settings: Vec<Setting>) -> i32 needs { parley
     }
 }
 
+priv fn open_parakeet(pick: Pick, gpu: bool) -> u64 needs { parley.nemo.Library } fails { Failure } {
+    // -1 is the processor.
+    let device: i32 = if gpu { 0 } else { -1 }
+    try { parley.nemo.Library.open(pick.path, device)? } catch {
+        parley.nemo.Error { code, message } => fail Failure.Engine { model: pick.name.clone(), code: code, message: message.clone() }
+    }
+}
+
 // Sets the request's key words, or clears those of an earlier request.
 priv fn bias(mut model: Opened, how: Hearing) needs { parley.moonshine.Library } fails { parley.moonshine.Error } {
     let terms = std.text.join(how.terms.clone(), ", ")

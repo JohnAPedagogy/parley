@@ -7,6 +7,39 @@ priv fn recording_lines(mut model: Opened, sound: Sound, how: Hearing) -> Vec<pa
     parley.moonshine.Library.transcribe(model.handle, sound.samples.view_of(), sound.rate, parley.moonshine.FLAG_NONE)?
 }
 
+// NVIDIA's engine reads long sound in pieces, and the words are put back together as sentences.
+priv fn parakeet_lines(model: u64, name: str, sound: Sound, language: str) -> Vec<Line> needs { parley.nemo.Library } fails { Failure } {
+    // An encoder frame of Parakeet is 0.08 seconds.
+    let frame = std.num.max(1u64, sound.rate.to_u64() * 8 / 100)
+    let plan = chunks(sound.samples.len(), sound.rate, 30.0, 2.0, frame)?
+    let words: Vec<Word> = []
+    for piece in plan {
+        let samples = sound.samples.slice(piece.read_from, piece.read_to)
+        let found = try { parley.nemo.Library.recognize(model, samples.view_of(), sound.rate, parley.nemo.Request { language: language.clone() })? } catch {
+            parley.nemo.Error { code, message } => fail Failure.Engine { model: name.clone(), code: code, message: message.clone() }
+        }
+        if found.readings.is_empty() { continue }
+        let heard: Vec<Word> = []
+        for w in found.readings[0].words {
+            heard.push(Word { text: w.text.clone(), start: w.start, end: w.end, confidence: std.f32.to_f64(w.confidence) })
+        }
+        let last = piece.keep_to == sound.samples.len()
+        for w in owned(heard, piece, sound.rate, last)? { words.push(w.clone()) }
+    }
+    let lines: Vec<Line> = []
+    let next: u64 = 0
+    for s in segments(words, ".?!", 0.0) {
+        let inside: Vec<Word> = []
+        while next < words.len() && words[next].start <= s.end {
+            inside.push(words[next].clone())
+            next += 1
+        }
+        let sound = Sound.part(sound, sample_at(sound, s.start), sample_at(sound, s.end))
+        lines.push(Line { text: s.text.clone(), start: s.start, end: s.end, words: move inside, sound: move sound })
+    }
+    lines
+}
+
 // Seconds to a place in the samples, never past the end.
 priv fn sample_at(sound: Sound, seconds: f64) -> u64 {
     std.num.min((seconds * sound.rate.to_u64().to_f64()).to_u64(), sound.samples.len())

@@ -47,9 +47,9 @@ priv fn parakeet_hears(language: str) -> bool {
     }
 }
 
-// NVIDIA's models cannot be opened yet.
+// NVIDIA's live and translating models cannot be opened yet.
 priv fn nvidia(name: str) -> Failure {
-    Failure.NoModel { name: name.clone(), fix: "this build does not run NVIDIA's models yet; set model to .Moonshine for a language that Moonshine hears" }
+    Failure.NoModel { name: name.clone(), fix: "this build does not run this model of NVIDIA's yet; set model to .Moonshine for a language that Moonshine hears" }
 }
 
 priv fn unsupported(what: str) -> Failure { Failure.Unsupported { what: what.clone() } }
@@ -60,7 +60,8 @@ priv fn choose(setup: Setup, how: Hearing, live: bool) -> Pick needs { std.sys.F
     match how.model {
         .Parakeet => {
             if live || words || translate { fail unsupported("Parakeet with live sound, key words or translation needs the Python add-on") }
-            fail nvidia("parakeet-tdt-0.6b-v3")
+            if !parakeet_hears(how.language) { fail unsupported("Parakeet does not hear this language") }
+            return parakeet(setup, how)?
         }
         .Nemotron => { fail nvidia("nemotron") }
         .Moonshine => {
@@ -76,11 +77,22 @@ priv fn choose(setup: Setup, how: Hearing, live: bool) -> Pick needs { std.sys.F
         if how.model_file.is_empty() { fail nvidia("canary") }
         fail nvidia("the Canary model in ${how.model_file}")
     }
-    if !live && !words && parakeet_hears(how.language) { fail nvidia("parakeet-tdt-0.6b-v3") }
+    if !live && !words && parakeet_hears(how.language) { return parakeet(setup, how)? }
     if published(how.language) is .Some(found) {
         if !live || found.arch >= 2 { return moonshine(setup, how, found.clone())? }
     }
     fail nvidia("nemotron")
+}
+
+// Parakeet v3 as a pick, once its file is there.
+priv fn parakeet(setup: Setup, how: Hearing) -> Pick needs { std.sys.Fs } fails { Failure } {
+    let name = "parakeet-tdt-0.6b-v3"
+    let path = if how.model_file.is_empty() { "${setup.models}/parakeet/$name.q8_0.gguf" } else { how.model_file.clone() }
+    let here = std.sys.Fs.exists(path) catch { _ => false }
+    if !here { fail Failure.NoModel { name: name.clone(), fix: "download $name.q8_0.gguf to $path" } }
+    // Settings are options of Moonshine's engine.
+    if !how.settings.is_empty() { fail unsupported("Parakeet takes no settings") }
+    Pick { model: .Parakeet, name: name.clone(), path: move path }
 }
 
 // The Moonshine model as a pick, once every file that it needs is there.

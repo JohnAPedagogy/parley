@@ -72,3 +72,22 @@ test "a half downloaded model folder names the missing file" {
         assert chosen(Hearing { language: "es" }, true).starts_with("missing small-streaming-es")
     }
 }
+
+priv fn fake_parakeet() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/m/parakeet")?
+    let empty: Vec<u8> = []
+    std.sys.Fs.write("/m/parakeet/parakeet-tdt-0.6b-v3.q8_0.gguf", empty)?
+}
+
+test "recorded English picks Parakeet, and with terms Moonshine" {
+    provide { std.sys.MemFs() } {
+        fake_models()?
+        fake_parakeet()?
+        assert chosen(Hearing {}, false) == "parakeet-tdt-0.6b-v3 0"
+        assert chosen(Hearing { language: "es" }, false) == "parakeet-tdt-0.6b-v3 0"
+        assert chosen(Hearing { model: .Parakeet }, false) == "parakeet-tdt-0.6b-v3 0"
+        assert chosen(Hearing { terms: ["Habakkuk"] }, false) == "medium-streaming-en 5"
+        assert chosen(Hearing {}, true) == "medium-streaming-en 5"
+        assert chosen(Hearing { model: .Parakeet, language: "hi" }, false).starts_with("unsupported")
+    }
+}
