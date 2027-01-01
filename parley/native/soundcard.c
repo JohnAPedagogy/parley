@@ -294,7 +294,12 @@ int64_t parley_sound_read(uint64_t handle, float *out, size_t room, uint32_t wai
     int64_t n;
     EnterCriticalSection(&c->lock);
     if (c->count == 0 && !c->failed && !c->overflowed) SleepConditionVariableCS(&c->changed, &c->lock, wait_ms);
-    if (c->overflowed) n = LOST_SOUND;
+    if (c->overflowed) {
+        /* Reported once. What is in the buffer is old and has a hole after it, so reading starts again. */
+        n = LOST_SOUND;
+        c->overflowed = 0;
+        c->count = 0;
+    }
     else if (c->count == 0 && c->failed) n = DEVICE_FAILED;
     else {
         n = (int64_t)(c->count < room ? c->count : room);

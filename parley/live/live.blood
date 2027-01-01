@@ -1,7 +1,7 @@
 namespace parley
 
 /// The real engines. Models are read from `setup.models`, opened on first use and kept open.
-pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std.sys.Clock, parley.moonshine.Library, parley.nemo.Library, parley.native.Turns, std.Log } {
+pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std.sys.Clock, parley.moonshine.Library, parley.nemo.Library, parley.native.Turns, parley.native.Dlls, std.Log } {
     // Calls to one Moonshine model wait for each other, so one lock covers the models and their key words.
     let models: std.sync.Mutex<Map<str, Opened>> = std.sync.Mutex.new(Map.new<str, Opened>())
     // Open Parakeet models, under their file. Calls wait for each other.
@@ -21,20 +21,30 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
 
     fn models(language: str) -> Vec<Entry> fails { Failure } { model_list(setup, language) }
 
-    fn model_files(name: str) -> Vec<RemoteFile> fails { Failure } { files_of(name)? }
+    fn model_files(name: str) -> Vec<RemoteFile> fails { Failure } { 
+        engines()?
+        files_of(name)? }
 
     fn record(seconds: f64) -> Sound fails { Failure } { record_of(seconds)? }
 
-    fn copy_voice(sample: Sound) -> Sound fails { Failure } { clip_of(speakers, setup, sample)? }
+    fn copy_voice(sample: Sound) -> Sound fails { Failure } { 
+        engines()?
+        clip_of(speakers, setup, sample)? }
 
-    fn phonemes(text: str, language: str) -> str fails { Failure } { pronounce(phonemizers, setup, text, language)? }
+    fn phonemes(text: str, language: str) -> str fails { Failure } { 
+        engines()?
+        pronounce(phonemizers, setup, text, language)? }
 
-    fn meaning(text: str) -> Vec<f32> fails { Failure } { meaning_of(meanings, setup, text)? }
+    fn meaning(text: str) -> Vec<f32> fails { Failure } { 
+        engines()?
+        meaning_of(meanings, setup, text)? }
 
     let turn_model: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
     defer close_turn_model(turn_model)
 
-    fn turn_finished(sound: Sound) -> f64 fails { Failure } { turn_score(turn_model, setup, sound)? }
+    fn turn_finished(sound: Sound) -> f64 fails { Failure } { 
+        engines()?
+        turn_score(turn_model, setup, sound)? }
 
     fn echo_cancelled() -> bool { Device.cancels_echo() }
 
@@ -42,6 +52,7 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
     let reply_numbers: std.sync.Mutex<u32> = std.sync.Mutex.new(0u32)
 
     fn reply_open(voice: Voice, play: bool) -> u32 fails { Failure } {
+        engines()?
         let handle = take_speaker(speakers, setup, voice)?
         let id = reply_numbers.with { mut n =>
             n += 1
@@ -101,6 +112,7 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
     }
 
     fn ears_open(how: Hearing, microphone: bool) -> u32 fails { Failure } {
+        engines()?
         let _ = one_list(how.terms)?
         let pick = choose(setup, how, true)?
         let settings = engine_settings(setup, how)?
@@ -275,6 +287,7 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
     }
 
     fn transcribe(sound: Sound, how: Hearing) -> Transcript fails { Failure } {
+        engines()?
         let _ = one_list(how.terms)?
         let settings = if how.speakers { engine_settings(setup, how)? } else { how.settings.clone() }
         let pick = choose(setup, how, false)?
@@ -314,9 +327,12 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
 
     fn languages() -> Vec<str> fails { Failure } { ["ar", "de", "en", "es", "ja", "ko", "tl", "uk", "vi", "zh"] }
 
-    fn voices(language: str) -> Vec<str> fails { Failure } { installed_voices(setup, language)? }
+    fn voices(language: str) -> Vec<str> fails { Failure } { 
+        engines()?
+        installed_voices(setup, language)? }
 
     fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound fails { Failure } {
+        engines()?
         let handle = take_speaker(speakers, setup, voice)?
         let spoken = try {
             if phonemes { parley.moonshine.Library.speak_phonemes(handle, text, [])? } else { parley.moonshine.Library.speak(handle, text, [])? }
@@ -331,5 +347,12 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
     fn play(sound: Sound) fails { Failure } {
         Device.play(sound)?
         while Device.playing() { std.time.sleep(std.time.millis(20)) }
+    }
+}
+
+// Without this, the first call of an engine whose DLL is not found ends the program.
+priv fn engines() needs { parley.native.Dlls } fails { Failure } {
+    if !parley.native.Dlls.present() {
+        fail Failure.Engine { model: "engines", code: -1, message: "The engine DLLs are not found. Set PARLEY_DLLS to their folder, or put them beside the program." }
     }
 }

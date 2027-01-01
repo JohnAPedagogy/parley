@@ -13,6 +13,23 @@ class H(http.server.BaseHTTPRequestHandler):
         wanted = self.headers.get("Range")
         with open(record, "a") as f:
             f.write(self.path + " " + str(wanted) + "\\n")
+        if self.path == "/nototal.bin":
+            self.send_response(206)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(data[:100])
+            return
+        if self.path == "/cut.bin":
+            if wanted and not wanted.startswith("bytes=0-"):
+                self.send_response(500)
+                self.end_headers()
+                return
+            self.send_response(206)
+            self.send_header("Content-Range", "bytes 0-4999/10000")
+            self.send_header("Content-Length", "5000")
+            self.end_headers()
+            self.wfile.write(data[:5000])
+            return
         if self.path != "/model.bin":
             self.send_response(404)
             self.end_headers()
@@ -44,6 +61,7 @@ struct Outcome {
     failed: str
     saved: Vec<u8>
     asked: str
+    part: u64
 }
 
 // Puts `already` bytes in the unfinished file, or a whole file of `there` bytes, and downloads.
@@ -75,7 +93,9 @@ priv fn download(path: str, size: u64, already: u64, there: u64) -> Outcome need
         }
     }
     let saved = if std.sys.Fs.exists(into)? { std.sys.Fs.read(into)? } else { [] }
-    Outcome { failed: move failed, saved: move saved, asked: std.sys.Fs.read_text(record)? }
+    let part: u64 = 0
+    if std.sys.Fs.exists("$into.part")? { part = std.sys.Fs.read("$into.part")?.len() }
+    Outcome { failed: move failed, saved: move saved, asked: std.sys.Fs.read_text(record)?, part: part }
 }
 
 priv fn closed(move dir: std.r#test.TempDir) needs { std.sys.Fs } {
@@ -136,4 +156,22 @@ priv fn local() -> http.ClientFetchConfig {
     config.allow_http = true
     config.allow_private_ips = true
     config
+}
+
+@timeout(ms: 120000)
+test "a piece that does not say how long the file is, is refused" {
+    provide { tls.Disabled } { provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } { provide { http.ClientFetch(local()) } {
+        let got = download("/nototal.bin", 0, 0, 0)?
+        assert got.failed.contains("length")
+        assert got.saved.len() == 0
+    } } }
+}
+
+@timeout(ms: 120000)
+test "what has arrived is kept when a transfer is cut off" {
+    provide { tls.Disabled } { provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } { provide { http.ClientFetch(local()) } {
+        let got = download("/cut.bin", 10000, 0, 0)?
+        assert got.failed.contains("500")
+        assert got.part == 5000
+    } } }
 }

@@ -80,21 +80,33 @@ priv fn get(file: parley.RemoteFile, path: str) -> Option<str> needs { http.Clie
     let part = "$path.part"
     let have: Vec<u8> = []
     if std.sys.Fs.exists(part)? { have = std.sys.Fs.read(part)? }
+    // The unfinished file is written only when the transfer stops short: rewriting it after every piece would write a
+    // large file many times over.
     loop () {
         let asked: Option<http.ClientResponse> = try ask(file.url, have.len())
-        let .Some(response) = move asked else { return .Some("the download failed") }
+        let .Some(response) = move asked else {
+            if !have.is_empty() { std.sys.Fs.write(part, have)? }
+            return .Some("the download failed")
+        }
         // Nothing left to send: the unfinished file already holds all of it.
         if response.status == 416 { break }
         if response.status == 200 {
             have = response.bytes().to_vec()
             break
         }
-        if response.status != 206 { return .Some("the server answered ${response.status}") }
+        if response.status != 206 {
+            if !have.is_empty() { std.sys.Fs.write(part, have)? }
+            return .Some("the server answered ${response.status}")
+        }
+        let total = total_in(response.header("Content-Range") ?? "")
+        if total == 0 { return .Some("the server did not say the length of the file") }
         let piece = response.bytes()
         for i in 0..piece.len() { have.push(piece[i]) }
-        std.sys.Fs.write(part, have.clone())?
-        let total = total_in(response.header("Content-Range") ?? "")
-        if piece.is_empty() || have.len() >= total { break }
+        if have.len() >= total { break }
+        if piece.is_empty() {
+            std.sys.Fs.write(part, have)?
+            return .Some("the download stopped short")
+        }
         continue()
     }
     if file.size != 0 && have.len() != file.size {

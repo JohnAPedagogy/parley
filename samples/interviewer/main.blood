@@ -24,6 +24,10 @@ pub fn main() -> u8 fails { parley.Failure, interview.NoStep, std.sys.IoError } 
         // Not every microphone can leave out the loudspeaker, so the candidate waits for the end of each question.
         let plan = interview.Plan { about: "Platform engineer. We use Kubernetes and Ceph.", interrupt: false }
         provide { parley.Sys } { provide { parley.Device.Windows(parley.Hardware {}), std.Log.Null } { provide { parley.Speech.Live(move setup) } {
+            if !parley.engines_found() {
+                std.sys.Stdio.eprintln("The engine DLLs are not found. Set PARLEY_DLLS to their folder.")
+                return 2
+            }
             if fixed {
                 let questions: Vec<str> = ["What do you do in your work now?", "Tell me about a problem that was hard to solve.", "What would you like to do next?"]
                 provide { interview.Mind.Fixed(move questions, "Thank you for your time. The interview ends here.") } {

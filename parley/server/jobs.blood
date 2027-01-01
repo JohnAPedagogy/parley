@@ -97,7 +97,7 @@ priv fn download_task(model: str, limits: Limits, id: str) -> str needs { parley
     try {
         let files = parley.models.files_for(model)?
         Store.job_progress(id, 0, files.len())
-        parley.models.fetch_files(files, "${limits.models}/$model", { done, total => {} })?
+        parley.models.fetch_files(files, limits.models, { done, total => {} })?
         Store.job_progress(id, files.len(), files.len())
         ""
     } catch {

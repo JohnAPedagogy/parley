@@ -276,11 +276,17 @@ pub fn Record.careful(r: Record) -> Vec<Exchange> needs { parley.Speech } fails 
 priv fn free_folder(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let name = folder.clone()
     let n: u64 = 1
-    while std.sys.Fs.exists("$name/transcript.txt")? {
+    while std.sys.Fs.exists(name)? {
         n += 1
         name = "$folder-$n"
     }
     name
+}
+
+priv fn transcript(ending: Ending, exchanges: Vec<Exchange>) -> str {
+    let text = "Ending: ${ending}\n"
+    for exchange in exchanges { text.push("\nQ: ${exchange.question}\nA: ${exchange.answer}\n") }
+    text
 }
 
 /// Writes each answer as a WAV file, and the careful transcript as text. An interview that is already in the folder
@@ -291,10 +297,7 @@ pub fn Record.save(r: Record, folder: str) needs { parley.Speech, std.sys.Fs } f
     for i in 0..r.sounds.len() {
         if !r.sounds[i].samples.is_empty() { r.sounds[i].write("$into/answer-${i + 1}.wav")? }
     }
-    // The answers are on disk before the transcription, so a failure there loses no sound.
-    let text = "Ending: ${r.ending}\n"
-    for exchange in r.careful()? {
-        text.push("\nQ: ${exchange.question}\nA: ${exchange.answer}\n")
-    }
-    std.sys.write_text("$into/transcript.txt", text)?
+    // The sound and what was heard live are on disk first, so a failure of the careful transcription loses neither.
+    std.sys.write_text("$into/transcript.txt", transcript(r.ending, r.exchanges))?
+    std.sys.write_text("$into/transcript.txt", transcript(r.ending, r.careful()?))?
 }

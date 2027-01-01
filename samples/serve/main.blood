@@ -22,6 +22,10 @@ pub fn main() -> u8 {
         }
         let setup = parley.Setup { models: std.sys.Env.var("PARLEY_MODELS") ?? "models" }
         provide { parley.Sys } { provide { parley.Device.None, std.Log.Null, NoDownloads } { provide { parley.Speech.Live(move setup), parley.server.Store.Memory } {
+            if !parley.engines_found() {
+                std.sys.Stdio.eprintln("The engine DLLs are not found. Set PARLEY_DLLS to their folder.")
+                return 2
+            }
             std.sys.Stdio.eprintln("Listening on http://127.0.0.1:$port")
             try { parley.server.serve(port.to_u16(), parley.server.Limits { token: token.clone() })? } catch {
                 _ => {

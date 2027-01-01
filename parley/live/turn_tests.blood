@@ -21,7 +21,7 @@ test "features of a recording" {
 
 test "a missing Smart Turn model is reported" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
-        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let refused = try { turn_finished(Sound { samples: [0.0], rate: 16000 })?
                 "" } catch {
                 Failure.NoModel { name, fix } => name.clone()

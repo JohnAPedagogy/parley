@@ -139,3 +139,14 @@ test "a sound written as a wav file reads back" {
         assert Sound.part(back, 3, 99).samples.len() == 2
     }
 }
+
+test "a sample rate that no sound has is refused" {
+    for rate in [1u32, 999, 384001, 3000000000] {
+        let bytes = wav_bytes(16000, 1, 16, [0.5])
+        for i in 0..4u64 { bytes[24 + i] = ((rate >> (8 * i).to_u32()) % 256).to_u8() }
+        match try Sound.from_wav(bytes.view_of()) {
+            .Err(Failure.BadSound { why }) => assert why.contains("rate")
+            _ => assert false
+        }
+    }
+}

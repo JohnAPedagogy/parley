@@ -130,18 +130,18 @@ test "a list that is not JSON, or names a file outside the folder, is refused" {
 @tag("models") @timeout(ms: 900000)
 test "the files of each part are listed by the real library" {
     provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
-        assert paths(Speech.model_files("phonemes-en_us")?).contains("en_us/g2p-config.json")
+        assert paths(Speech.model_files("phonemes-en_us")?).contains("moonshine/tts/en_us/g2p-config.json")
         assert urls(Speech.model_files("zipvoice")?).contains("zipvoice/tokens.txt")
         let meaning = Speech.model_files("embeddinggemma-300m")?
         assert urls(meaning).contains("embeddinggemma")
-        assert paths(meaning).contains("tokenizer.bin")
+        assert paths(meaning).contains("moonshine/download.moonshine.ai/model/embeddinggemma-300m/tokenizer.bin")
         assert !urls(meaning).contains(".onnx_data")
         let speech = Speech.model_files("medium-streaming-en")?
         assert speech.len() > 4
         assert speech[0].size > 0 && speech[0].checksum.starts_with("crc32c:")
         let voice = paths(Speech.model_files("voice-en_us")?)
         for wanted in ["kokoro/prosody.model.ort", "kokoro/prosody.weights.ort", "kokoro/decoder.model.ort", "kokoro/decoder.weights.ort", "kokoro/config.json"] {
-            assert voice.contains(wanted)
+            assert voice.contains("moonshine/tts/$wanted")
         }
         assert !voice.contains("kokoro/model.model.ort")
         assert Speech.model_files("parakeet-tdt-0.6b-v3")?[0].size == 713975456

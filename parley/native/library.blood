@@ -17,3 +17,13 @@ priv fn find_dlls() -> i32 needs { C, std.sys.Env } {
     let bytes = std.bytes.of_str(folder)
     C.find_dlls(bytes)
 }
+
+/// Whether the search for the DLLs, made by `Library.Real`, found them. An engine call asks before it loads one,
+/// because a DLL that is not found ends the program.
+pub shareable service Dlls {
+    fn present() -> bool
+}
+
+pub layer Dlls.Real: Dlls needs { C } {
+    fn present() -> bool { C.dlls_found() != -1 }
+}

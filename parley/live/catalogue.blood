@@ -82,7 +82,27 @@ priv fn language_of(name: str) -> Option<str> {
     .None
 }
 
+// Where a file belongs under the models folder. Moonshine keeps its voices apart from its other downloads, which it
+// files under the address they came from.
+priv fn installed(url: str, path: str) -> str {
+    let tts = "https://download.moonshine.ai/tts/"
+    if url.starts_with(tts) { return "moonshine/tts/${url[tts.len()..url.len()]}" }
+    let site = "https://download.moonshine.ai/"
+    if url.starts_with(site) { return "moonshine/download.moonshine.ai/${url[site.len()..url.len()]}" }
+    "parakeet/$path"
+}
+
+// The files of a model, each with its path under the models folder.
 priv fn files_of(name: str) -> Vec<RemoteFile> needs { parley.moonshine.Library } fails { Failure } {
+    let files: Vec<RemoteFile> = []
+    for f in listed_files(name)? {
+        files.push(RemoteFile { url: f.url.clone(), path: installed(f.url, f.path), size: f.size, checksum: f.checksum.clone() })
+    }
+    files
+}
+
+// The files as their list names them.
+priv fn listed_files(name: str) -> Vec<RemoteFile> needs { parley.moonshine.Library } fails { Failure } {
     if name == "parakeet-tdt-0.6b-v3" {
         return [RemoteFile {
             url: "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3/resolve/main/$PARAKEET_FILE",

@@ -12,3 +12,8 @@ blood check
 blood test parley --skip-tag models
 blood test parley --tag models   # needs the models and recordings
 ```
+
+## Server limits
+
+- A voice speed is from 0.25 to 4, and one request speaks at most 5,000 bytes of text.
+- A download, training or conversion job runs inside the request that asks after it (`GET /v1/jobs/...`), so a long job holds every other caller until it ends.

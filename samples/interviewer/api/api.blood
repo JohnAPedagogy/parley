@@ -101,7 +101,7 @@ pub fn answer(req: parley.server.Request, setup: Setup) -> parley.server.Respons
     let parts = req.path.split("/")
     let mine = parts.len() >= 3 && (parts[2] == "interviews" || parts[2] == "interview-runs" || parts[2] == "records")
     // parley.server also checks the token and the size, so a refused request goes to it whatever its path.
-    if !mine || req.token != setup.limits.token || req.body.len() > setup.limits.body_bytes { return parley.server.answer(req, setup.limits) }
+    if !mine || !parley.server.token_matches(req.token, setup.limits.token) || req.body.len() > setup.limits.body_bytes { return parley.server.answer(req, setup.limits) }
     match parts[2] {
         "interview-runs" => {
             if parts.len() == 3 && req.method == "POST" { return whole(req, setup) }

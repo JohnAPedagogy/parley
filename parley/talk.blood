@@ -134,11 +134,24 @@ priv fn answer_of(lines: Vec<Line>) -> Answer {
 
 priv fn copy_line(line: Line) -> Line { line.clone() }
 
+// A microphone that is not read for a minute, for example while a program thinks, loses sound and says so once.
+// What was lost was said while nothing was asked, so the conversation goes on. A second failure is passed on.
+priv fn hear_past_loss(ears: u32) -> Heard needs { Speech, std.Log } fails { Failure } {
+    match try Speech.ears_hear(ears) {
+        .Ok(heard) => heard.clone()
+        .Err(Failure.NoDevice { why }) => {
+            std.Log.warn(why)
+            Speech.ears_hear(ears)?
+        }
+        .Err(e) => fail e.clone()
+    }
+}
+
 // Takes what has already been said, and waits until the speaker pauses.
 priv fn drain(mut talk: Talk) needs { Speech, std.Log } fails { Failure } {
     let open = false
     loop () {
-        match Speech.ears_hear(talk.ears)? {
+        match hear_past_loss(talk.ears)? {
             .Draft { line } => open = true
             .Finished { line } => {
                 open = false
@@ -218,6 +231,8 @@ priv fn hear_answer(mut talk: Talk) -> Answer needs { Speech, std.Log } fails { 
     let draft: Option<Line> = .None
     let began: f64 = -1.0
     let last: f64 = 0.0
+    // The silence is counted from the end of what was already said.
+    for line in lines { last = line.end }
     loop () {
         match Speech.ears_hear(talk.ears)? {
             .Waiting { at } => {

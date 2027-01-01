@@ -14,7 +14,7 @@ test "toMoonshineError keeps unrecognized codes as a generic MoonshineError" {
 test "load is idempotent" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
         fake_files(true)?
-        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let one = Ears.stream()?
             defer Ears.close(move one)
             let two = Ears.stream()?
@@ -28,7 +28,7 @@ test "close releases a transcriber we opened" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
         fake_files(true)?
         provide { Probe.Kept } {
-            provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
                 let ears = Ears.stream()?
                 Ears.close(move ears)
             } }
@@ -40,7 +40,7 @@ test "close releases a transcriber we opened" {
 test "close leaves a borrowed transcriber alone" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
         fake_files(true)?
-        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let two = Ears.stream()?
             defer Ears.close(move two)
             let one = Ears.stream()?

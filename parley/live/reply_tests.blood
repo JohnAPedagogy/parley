@@ -120,7 +120,7 @@ test "a played reply is spoken as it comes, and closing it stops the sound" {
 }
 
 test "play sends the sound to the loudspeaker and waits for it to end" {
-    provide { Probe.Kept, Played.Counted } { provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.Counting, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+    provide { Probe.Kept, Played.Counted } { provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.Counting, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
         play(Sound { samples: Vec.filled(100, 0.0), rate: 16000 })?
         assert Played.samples() == 100
         // The loudspeaker was asked until it was quiet.

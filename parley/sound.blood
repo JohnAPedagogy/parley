@@ -122,7 +122,8 @@ priv fn from_wav(bytes: [u8]) -> Sound fails { Failure } {
         } else if tagged(bytes, at, "data") {
             let pcm = kind == 1 && (bits == 16 || bits == 24)
             if !(pcm || (kind == 3 && bits == 32)) { fail bad("only PCM of 16 or 24 bits and 32 bit float are read") }
-            if channels == 0 || rate == 0 { fail bad("no channels or no sample rate") }
+            if channels == 0 { fail bad("no channels") }
+            if rate < 1000 || rate > 384000 { fail bad("the sample rate is not from 1,000 to 384,000 Hz") }
             let samples = decode(bytes, body, size, bits)
             return Sound { samples: mono(samples, channels), rate: rate }
         }

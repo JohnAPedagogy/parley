@@ -1,6 +1,6 @@
 namespace interviewer
 
-const ENGINES: [str; 6] = ["parley.Sys", "parley.Setup", "parley.Device.Windows", "parley.Hardware", "parley.Speech.Live", "parley.Failure"]
+const ENGINES: [str; 7] = ["parley.engines_found", "parley.Sys", "parley.Setup", "parley.Device.Windows", "parley.Hardware", "parley.Speech.Live", "parley.Failure"]
 
 test "the sample goes through the interview wrapper" {
     provide { std.sys.Host } {
@@ -11,4 +11,18 @@ test "the sample goes through the interview wrapper" {
         assert program.contains("interview.run(")
         assert program.contains("record.save(")
     }
+}
+
+test "the live answers are kept as text when the careful transcription fails" {
+    provide { std.sys.Host } { provide { parley.Sys } { provide { std.sys.MemFs() } { provide { parley.Device.None, std.Log.Null } { provide { parley.Speech.Live(parley.Setup { models: "/nowhere" }) } {
+        let exchanges: Vec<interview.Exchange> = [interview.Exchange { question: "What do you do?", answer: "I run clusters." }]
+        let sounds: Vec<parley.Sound> = [parley.Sound { samples: Vec.filled(1600, 0.0) }]
+        let record = interview.Record { exchanges: move exchanges, sounds: move sounds, ending: interview.Ending.Complete, language: "en" }
+        let failed = false
+        try { record.save("interviews/ada")? } catch { _ => failed = true }
+        assert failed
+        assert std.sys.Fs.read_text("interviews/ada/transcript.txt")?.contains("I run clusters.")
+        try { record.save("interviews/ada")? } catch { _ => {} }
+        assert std.sys.Fs.exists("interviews/ada-2/answer-1.wav")?
+    } } } } }
 }

@@ -38,3 +38,11 @@ test "a whole interview gives a record, and other routes still work" {
         assert shut.status == 401
     } }
 }
+
+test "an empty token opens nothing" {
+    provide { std.sys.Host } { provide { parley.Speech.Scripted([]), parley.server.Store.Memory, Desk.Memory, interview.Mind.Fixed([], "Bye."), std.Log.Null } {
+        let open = Setup { limits: parley.server.Limits { token: "" } }
+        let shut = answer(parley.server.Request { method: "POST", path: "/v1/interviews", query: "", token: "", body: std.bytes.of_str("{\"about\":\"x\",\"consent\":true}") }, open)
+        assert shut.status == 401
+    } }
+}

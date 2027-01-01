@@ -200,3 +200,12 @@ test "spelling says each character and each deletion" {
         assert said.contains("said: Letter?|said: ") || said.contains("heard: what|said: Letter?|")
     } } }
 }
+
+test "words begun while the voice was speaking are part of the whole answer" {
+    provide { Speech.Scripted(["And storage."]), std.Log.Null } {
+        let t = Talk.open(Manner { finish: .Pause { ms: 2000 } })?
+        defer Talk.close(move t)
+        t.begun.push(Line { text: "I run clusters.", start: 0.0, end: 1.0, speaker: 1, sound: Sound { samples: [] } })
+        assert t.listen()?.text == "I run clusters. And storage."
+    }
+}

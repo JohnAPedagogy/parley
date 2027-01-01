@@ -43,3 +43,36 @@ test "a microphone file that is not there is a missing device" {
         }
     }
 }
+
+test "a downloaded file goes where the library looks for it" {
+    assert installed("https://download.moonshine.ai/model/spelling-en/spelling_cnn.ort", "spelling_cnn.ort") == "moonshine/download.moonshine.ai/model/spelling-en/spelling_cnn.ort"
+    assert installed("https://download.moonshine.ai/tts/en_us/g2p-config.json", "en_us/g2p-config.json") == "moonshine/tts/en_us/g2p-config.json"
+    assert installed("https://huggingface.co/x/y/resolve/main/a.gguf", "a.gguf") == "parakeet/a.gguf"
+}
+
+// Only the models that are on this computer can be checked.
+@tag("models") @timeout(ms: 900000)
+test "every file of a model that is here is where a download would put it" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let root = std.sys.Env.var("PARLEY_MODELS") ?? "models"
+        let checked: u64 = 0
+        let missing = ""
+        for entry in Speech.models("en")? {
+            if !entry.here || entry.part == .Turns { continue }
+            let files = match try Speech.model_files(entry.name) {
+                .Ok(found) => found.clone()
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("${entry.name}: $e")
+                    continue
+                }
+            }
+            for file in files {
+                checked += 1
+                if !std.sys.Fs.exists("$root/${file.path}")? { missing.push("${entry.name}: ${file.path}\n") }
+            }
+        }
+        std.sys.Stdio.eprintln("checked $checked files; missing:\n$missing")
+        assert checked > 5
+        assert missing.is_empty()
+    } } } }
+}

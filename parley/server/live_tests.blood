@@ -140,3 +140,15 @@ test "every registered route is there, once, and needs the token" {
         }
     }
 }
+
+test "the largest numbers a caller can send do not stop the server" {
+    provide { parley.Speech.Scripted(["one"]), Store.Memory, std.Log.Null } {
+        let _ = put_wav()
+        assert ask("POST", "/v1/listeners", "{\"source\":\"stream\"}").status == 201
+        assert ask("POST", "/v1/listeners/lst_1/chunks", "{\"seq\":18446744073709551615,\"sound_id\":\"snd_1\"}").status == 409
+        assert ask("GET", "/v1/listeners/lst_1/events", "", "after=0").status == 200
+        assert ask("GET", "/v1/listeners/lst_1/events", "", "after=18446744073709551615").status == 200
+        assert ask("POST", "/v1/replies", "{}").status == 201
+        assert ask("POST", "/v1/replies/rep_1/pieces", "{\"seq\":18446744073709551615,\"piece\":\"Hi\"}").status == 409
+    }
+}

@@ -186,7 +186,7 @@ priv fn told_now(ears: Ears, mut told: Vec<str>) needs { Speech } fails { Failur
 test "load passes configuration through" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
         fake_files(true)?
-        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let ears = Ears.stream(Hearing { speakers: true, update_ms: 250 })?
             defer Ears.close(move ears)
             assert Probe.loads() == 1
@@ -207,7 +207,7 @@ test "load passes configuration through" {
 test "the spelling model is found automatically" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
         fake_files(true)?
-        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let ears = Ears.stream()?
             defer Ears.close(move ears)
             assert Probe.option("spelling_model_path") == "/m/moonshine/download.moonshine.ai/model/spelling-en/spelling_cnn.ort"
@@ -218,7 +218,7 @@ test "the spelling model is found automatically" {
 test "a missing spelling model is not fatal" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
         fake_files(false)?
-        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let ears = Ears.stream()?
             defer Ears.close(move ears)
             assert Probe.loads() == 1
@@ -230,7 +230,7 @@ test "a missing spelling model is not fatal" {
 test "transcribe flags apply live once loaded" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
         fake_files(true)?
-        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let ears = Ears.stream()?
             defer Ears.close(move ears)
             let _ = pieces(ears, 16000, 1)?
@@ -283,7 +283,7 @@ test "one freak pass does not leave the transcript silent behind it" {
 test "stopping still flushes however long the last pass took" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
         fake_files(true)?
-        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let ears = Ears.stream()?
             defer Ears.close(move ears)
             let _ = pieces(ears, 8000, 1)?
@@ -301,7 +301,7 @@ test "stopping still flushes however long the last pass took" {
 test "a brand new line emits exactly one LineStarted, and changes and completion follow once" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
         fake_files(true)?
-        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let ears = Ears.stream()?
             defer Ears.close(move ears)
             Probe.will_say([1u64], ["hello"], [false])
@@ -323,7 +323,7 @@ test "a brand new line emits exactly one LineStarted, and changes and completion
 test "multiple lines start independently, even with ids that differ below double precision" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
         fake_files(true)?
-        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let ears = Ears.stream()?
             defer Ears.close(move ears)
             let ids: Vec<u64> = [11912333487969440274, 11912333487969440275]
@@ -339,7 +339,7 @@ test "multiple lines start independently, even with ids that differ below double
 test "a stream makes one pass per update interval, not one per chunk" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
         fake_files(true)?
-        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let ears = Ears.stream()?
             defer Ears.close(move ears)
             Probe.will_say([1u64], ["hello"], [false])
@@ -362,7 +362,7 @@ test "a stream makes one pass per update interval, not one per chunk" {
 test "the interval is measured in audio, and an interval of zero passes on every call" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
         fake_files(true)?
-        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let ears = Ears.stream()?
             defer Ears.close(move ears)
             let _ = pieces(ears, 160000, 1)?
@@ -378,7 +378,7 @@ test "the interval is measured in audio, and an interval of zero passes on every
 test "a stream that is finished ends after its last reports" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
         fake_files(true)?
-        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let ears = Ears.stream()?
             defer Ears.close(move ears)
             Probe.will_say([1u64], ["hello"], [true])
@@ -419,7 +419,7 @@ layer Device.Blocks: Device {
 test "two listeners share one microphone, and a muted one keeps nothing" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
         fake_files(true)?
-        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.Blocks, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.Blocks, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let one = Ears.microphone()?
             defer Ears.close(move one)
             let two = Ears.microphone()?
@@ -502,4 +502,72 @@ test "a stream fed one render quantum at a time still hears the whole clip" {
         let heard = hear_clip(two_cities()?, 128, 4000)?
         assert both_phrases(heard.text)
     } } } }
+}
+
+layer parley.native.Dlls.Found: parley.native.Dlls { fn present() -> bool { true } }
+layer parley.native.Dlls.Missing: parley.native.Dlls { fn present() -> bool { false } }
+
+// A microphone that loses sound at some reads: at the first only, or at every one.
+layer Device.Stumbles(always: bool): Device {
+    let reads: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    fn microphones() -> Vec<str> { ["stumbles"] }
+    fn loudspeakers() -> Vec<str> { [] }
+    fn cancels_echo() -> bool { true }
+    fn listen(on: bool) {}
+    fn read() -> Sound fails { Failure } {
+        let n = reads.with { mut n =>
+            n += 1
+            n
+        }
+        if always || n == 1 { fail Failure.NoDevice { why: "sound was lost because it was not read in time" } }
+        if n > 3 { fail Failure.Ended }
+        Sound { samples: Vec.filled(8000, 0.0), rate: 16000 }
+    }
+    fn play(sound: Sound) {}
+    fn playing() -> bool { false }
+    fn stop() {}
+}
+
+test "sound lost once does not end a conversation, and a microphone that keeps losing it does" {
+    provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        fake_files(true)?
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, std.Log.Null } {
+            provide { Device.Stumbles(false) } { provide { Speech.Live(Setup { models: "/m" }) } {
+                let t = Talk.open()?
+                defer Talk.close(move t)
+                let _ = t.more()?
+            } }
+            provide { Device.Stumbles(true) } { provide { Speech.Live(Setup { models: "/m" }) } {
+                let t = Talk.open()?
+                defer Talk.close(move t)
+                match try t.more() {
+                    .Err(Failure.NoDevice { why }) => assert why.contains("lost")
+                    _ => assert false
+                }
+            } }
+        } }
+    } }
+}
+
+test "without the DLLs an engine call fails and names the variable" {
+    provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        fake_files(true)?
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Missing, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            let failed: Vec<str> = []
+            match try Ears.stream() {
+                .Ok(e) => Ears.close(move e)
+                .Err(e) => failed.push("$e")
+            }
+            match try synthesize("Hello") {
+                .Ok(_) => {}
+                .Err(e) => failed.push("$e")
+            }
+            match try voices("en") {
+                .Ok(_) => {}
+                .Err(e) => failed.push("$e")
+            }
+            assert failed.len() == 3
+            for f in failed { assert f.contains("PARLEY_DLLS") }
+        } } }
+    } }
 }

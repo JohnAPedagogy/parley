@@ -79,3 +79,18 @@ test "the store keeps a hundred and drops the oldest" {
         assert Store.sound("snd_2").is_some() && Store.sound("snd_101").is_some()
     }
 }
+
+test "a voice speed or a text out of bounds is refused" {
+    provide { parley.Speech.Scripted([]), Store.Memory, std.Log.Null } {
+        for speed in ["0.0001", "0.2", "4.5", "1000000"] {
+            assert post("/v1/syntheses", "{\"text\":\"Hello\",\"voice\":{\"speed\":$speed}}").status == 422
+            assert post("/v1/replies", "{\"voice\":{\"speed\":$speed}}").status == 422
+        }
+        assert post("/v1/syntheses", "{\"text\":\"Hello\",\"voice\":{\"speed\":2.0}}").status == 201
+        let long = ""
+        for i in 0..501 { long.push("ten chars ") }
+        assert post("/v1/syntheses", "{\"text\":\"$long\"}").status == 422
+        assert post("/v1/replies", "{}").status == 201
+        assert post("/v1/replies/rep_1/pieces", "{\"seq\":0,\"piece\":\"$long\"}").status == 422
+    }
+}

@@ -15,7 +15,7 @@ static int holds_runtime(const wchar_t *folder) {
     return GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES;
 }
 
-int32_t parley_dlls_find(const uint8_t *given, size_t size) {
+static int32_t find(const uint8_t *given, size_t size) {
     wchar_t folder[MAX_PATH];
     if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)) return -1;
     if (size == 0) {
@@ -34,6 +34,16 @@ int32_t parley_dlls_find(const uint8_t *given, size_t size) {
     if (!holds_runtime(folder)) return -1;
     return AddDllDirectory(folder) ? 1 : -1;
 }
+static int32_t last_found = 0;
+
+int32_t parley_dlls_find(const uint8_t *given, size_t size) {
+    last_found = find(given, size);
+    return last_found;
+}
+
+/* What the last search found, for a caller that cannot read the environment. */
+int32_t parley_dlls_found(void) { return last_found; }
 #else
 int32_t parley_dlls_find(const uint8_t *given, size_t size) { (void)given; (void)size; return 0; }
+int32_t parley_dlls_found(void) { return 0; }
 #endif

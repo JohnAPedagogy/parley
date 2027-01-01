@@ -156,7 +156,7 @@ priv fn on_listener(req: Request, action: str, mut l: Listener) -> Response need
                 std.json.Bad { .. } => return problem(400, "bad_request", "Send JSON with seq and sound_id.")
             }
             if l.finished { return problem(409, "finished", "The listener takes no more sound.") }
-            if body.seq + 1 == l.next_seq && body.sound_id == l.last_sound { return no_content() }
+            if l.next_seq > 0 && body.seq == l.next_seq - 1 && body.sound_id == l.last_sound { return no_content() }
             if body.seq != l.next_seq { return out_of_turn(l.next_seq) }
             let .Some(sound) = Store.sound(body.sound_id) else { return unknown() }
             parley.Speech.ears_feed(l.ears, sound)?
@@ -166,7 +166,7 @@ priv fn on_listener(req: Request, action: str, mut l: Listener) -> Response need
         "events" => {
             let after = number_in(req.query, "after")
             poll(mut l)?
-            if !l.events.is_empty() && after + 1 < l.events[0].cursor { return problem(410, "expired", "These events are no longer kept.") }
+            if !l.events.is_empty() && after < l.events[0].cursor - 1 { return problem(410, "expired", "These events are no longer kept.") }
             let newer: Vec<Event> = []
             for e in l.events { if e.cursor > after { newer.push(Event { cursor: e.cursor, kind: e.kind.clone(), text: e.text.clone(), start_ms: e.start_ms, end_ms: e.end_ms, speaker: e.speaker }) } }
             return json(200, std.json.encode(Events { events: move newer }))
@@ -231,6 +231,7 @@ priv fn open_reply(req: Request, limits: Limits) -> Response needs { parley.Spee
     let play = body.play ?? false
     if play && !limits.devices { return forbidden("The server's loudspeaker may not be used.") }
     if Store.live() >= limits.max_live { return too_many() }
+    if !speed_allowed(body.voice) { return bad_speed() }
     let .Some(voice) = voice_of(body.voice) else { return unknown() }
     try {
         let reply = parley.Speech.reply_open(voice, play)?
@@ -258,8 +259,9 @@ priv fn on_reply(req: Request, action: str, mut s: Speaking) -> Response needs {
                 std.json.Bad { .. } => return problem(400, "bad_request", "Send JSON with seq and piece.")
             }
             if s.finished { return problem(409, "finished", "The reply takes no more text.") }
-            if body.seq + 1 == s.next_seq && body.piece == s.last_piece { return no_content() }
+            if s.next_seq > 0 && body.seq == s.next_seq - 1 && body.piece == s.last_piece { return no_content() }
             if body.seq != s.next_seq { return out_of_turn(s.next_seq) }
+            if body.piece.len() > MOST_TEXT { return too_long("piece") }
             parley.Speech.reply_push(s.reply, body.piece)?
             s.next_seq += 1
             s.last_piece = body.piece.clone()

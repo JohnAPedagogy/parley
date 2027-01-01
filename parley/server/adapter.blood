@@ -32,7 +32,7 @@ pub layer Server.App(move limits: Limits): http.App needs { parley.Speech, Store
     fn handle(mut req: http.Request) -> http.Response {
         let asked = from_http(req)
         // Jobs are done when a caller asks after one: that request waits for the work.
-        if asked.method == "GET" && asked.path.starts_with("/v1/jobs/") && asked.token == limits.token { work(limits) }
+        if asked.method == "GET" && asked.path.starts_with("/v1/jobs/") && token_matches(asked.token, limits.token) { work(limits) }
         to_http(answer(asked, limits))
     }
 }

@@ -27,7 +27,7 @@ pub fn fetch_files(files: Vec<parley.RemoteFile>, folder: str, step: (u64, u64) 
     }
 }
 
-/// Downloads a model into its folder.
+/// Downloads a model. `folder` is the models folder: each file's path says where under it the file belongs.
 pub fn fetch(name: str, folder: str, step: (u64, u64) -> ()) needs { parley.Speech, Web } fails { parley.Failure } {
     fetch_files(files_for(name)?, folder, step)?
 }

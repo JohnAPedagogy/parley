@@ -83,3 +83,18 @@ test "stop never leaves two playback workers on one stream" {
         C.close_playback(out)
     } }
 }
+
+@timeout(ms: 90000)
+@target(os: "windows")
+test "lost sound is reported once, and reading goes on" {
+    provide { std.sys.Host } { provide { C } {
+        let mic = C.open_capture(std.bytes.of_str("parley-test"))
+        // The buffer holds 60 seconds at 16 kHz, which this device fills in 15 to 30, as Windows times its sleeps.
+        std.time.sleep(std.time.millis(40000))
+        let block: Vec<f32> = Vec.filled(20000, 0.0)
+        assert C.read(mic, mut block, 50) == -1
+        std.time.sleep(std.time.millis(100))
+        assert C.read(mic, mut block, 50) > 0
+        C.close_capture(mic)
+    } }
+}

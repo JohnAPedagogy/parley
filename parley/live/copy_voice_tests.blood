@@ -15,7 +15,7 @@ priv fn not_copied(sample: Sound) -> bool needs { Speech } {
 
 test "a copied voice replaces the name, is built from memory and is told the transcript" {
     provide { Probe.Kept } { provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
-        provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let voice = Voice { name: "kokoro_am_adam", sample: .Some(Sound { samples: Vec.filled(300, 0.1), rate: 16000 }), settings: [Setting { name: "zipvoice_clone_transcript", value: "hello there" }] }
             let _ = synthesize("Hi.", voice)?
             assert Probe.option("voice") == "zipvoice"
@@ -28,7 +28,7 @@ test "a copied voice replaces the name, is built from memory and is told the tra
 
 test "a copied voice with no recording, and an empty recording, are refused" {
     provide { Probe.Kept } { provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
-        provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let unfinished = Voice { sample: .Some(Sound { samples: [] }) }
             match try synthesize("Hi.", unfinished) {
                 .Ok(_) => assert false
@@ -42,7 +42,7 @@ test "a copied voice with no recording, and an empty recording, are refused" {
 
 test "recording takes the time asked for, or what there is" {
     provide { Probe.Kept } { provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
-        provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.Blocks, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, parley.native.Dlls.Found, Device.Blocks, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             assert record(1.0)?.samples.len() == 16000
             assert record(5.0)?.samples.len() == 16000
         } }
