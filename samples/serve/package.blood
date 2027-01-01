@@ -1,0 +1,11 @@
+/// The parley server as a program, on 127.0.0.1 only.
+Package {
+    name: "serve"
+    caps: [.Fs, .Env, .Stdio, .Clock, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "parley", allow_ffi: true, caps: [.Fs, .Env] },
+        Dep { name: "parley.moonshine", allow_ffi: true, caps: [.Env] },
+        Dep { name: "parley.native", allow_ffi: true, caps: [.Env] },
+        Dep { name: "parley.server", caps: [.Fs, .Env, .Clock, .Net, .Process, .Random, .Scheduler] },
+    ]
+}
