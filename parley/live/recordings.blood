@@ -1,0 +1,23 @@
+namespace parley
+
+// Turning a recording into a transcript with Moonshine, which cuts long sound into lines itself.
+
+priv fn recording_lines(mut model: Opened, sound: Sound, how: Hearing) -> Vec<parley.moonshine.Line> needs { parley.moonshine.Library } fails { parley.moonshine.Error } {
+    bias(mut model, how)?
+    parley.moonshine.Library.transcribe(model.handle, sound.samples.view_of(), sound.rate, parley.moonshine.FLAG_NONE)?
+}
+
+// Seconds to a place in the samples, never past the end.
+priv fn sample_at(sound: Sound, seconds: f64) -> u64 {
+    std.num.min((seconds * sound.rate.to_u64().to_f64()).to_u64(), sound.samples.len())
+}
+
+priv fn line_of(found: parley.moonshine.Line, sound: Sound) -> Line {
+    let start = std.f32.to_f64(found.start)
+    let end = start + std.f32.to_f64(found.duration)
+    let words: Vec<Word> = []
+    for w in found.words {
+        words.push(Word { text: w.text.clone(), start: std.f32.to_f64(w.start), end: std.f32.to_f64(w.end), confidence: std.f32.to_f64(w.confidence) })
+    }
+    Line { text: found.text.clone(), start: start, end: end, words: move words, sound: Sound.part(sound, sample_at(sound, start), sample_at(sound, end)) }
+}

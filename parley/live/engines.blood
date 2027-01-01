@@ -1,0 +1,43 @@
+namespace parley
+
+// The engine models that are open. A model is opened the first time it is needed and stays open.
+
+struct Opened {
+    handle: i32
+    /// Whether key words are set on the model, and so must be cleared for a request without any.
+    biased: bool = false
+}
+
+priv fn engine_failure(model: str, error: parley.moonshine.Error) -> Failure {
+    Failure.Engine { model: model.clone(), code: error.code, message: error.message.clone() }
+}
+
+// The name under which an opened model is kept: a new value of a load option opens the model again.
+priv fn opened_name(pick: Pick, settings: Vec<Setting>) -> str {
+    let name = pick.path.clone()
+    for s in settings { name.push("\n${s.name}=${s.value}") }
+    name
+}
+
+priv fn open_moonshine(pick: Pick, settings: Vec<Setting>) -> i32 needs { parley.moonshine.Library, std.sys.Fs } fails { Failure } {
+    let options: Vec<parley.moonshine.Pair> = []
+    // Word times need a second decoder, which only some models have.
+    let words = std.sys.Fs.exists("${pick.path}/decoder_kv_with_attention.ort") catch { _ => false }
+    if words { options.push(parley.moonshine.Pair { name: "word_timestamps", value: "true" }) }
+    for s in settings { options.push(parley.moonshine.Pair { name: s.name.clone(), value: s.value.clone() }) }
+    try { parley.moonshine.Library.load(pick.path, pick.arch, options)? } catch {
+        parley.moonshine.Error { code, message } => fail Failure.Engine { model: pick.name.clone(), code: code, message: message.clone() }
+    }
+}
+
+// Sets the request's key words, or clears those of an earlier request.
+priv fn bias(mut model: Opened, how: Hearing) needs { parley.moonshine.Library } fails { parley.moonshine.Error } {
+    let terms = std.text.join(how.terms.clone(), ", ")
+    if !how.about.is_empty() {
+        parley.moonshine.Library.set_context(model.handle, "${how.about}\n$terms", 0)?
+        model.biased = true
+    } else if !terms.is_empty() || model.biased {
+        parley.moonshine.Library.set_keyterms(model.handle, terms)?
+        model.biased = !terms.is_empty()
+    }
+}

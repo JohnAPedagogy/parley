@@ -1,0 +1,86 @@
+namespace parley
+
+// Transcribes a recording of the Moonshine test assets with the real engine.
+priv fn heard(file: str, how: Hearing) -> Transcript needs { std.sys.Fs, std.sys.Env, Speech } fails { Failure, std.sys.IoError } {
+    transcribe(asset(file)?, how)?
+}
+
+priv fn asset(file: str) -> Sound needs { std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {
+    let folder = std.sys.Env.var("PARLEY_RECORDINGS") ?? "D:/work/Favorites/artefacts/Repos/asr/moonshine/test-assets"
+    Sound.read("$folder/$file")?
+}
+
+priv fn real_setup() -> Setup needs { std.sys.Env } {
+    Setup { models: std.sys.Env.var("PARLEY_MODELS") ?? "D:/work/Favorites/artefacts/Repos/asr/models" }
+}
+
+priv fn well_formed(t: Transcript) -> bool {
+    if t.lines.is_empty() { return false }
+    for line in t.lines {
+        if line.text.is_empty() || line.start < 0.0 || line.end <= line.start || line.sound.samples.is_empty() { return false }
+    }
+    true
+}
+
+@tag("models") @timeout(ms: 300000)
+test "transcriber transcribes bundled audio" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let how = Hearing { model: .Moonshine }
+        let cities = heard("two_cities_16k.wav", how)?
+        assert cities.model == .Moonshine
+        assert cities.language == "en"
+        assert cities.text().contains("best of times")
+        assert cities.text().contains("worst of times")
+        assert well_formed(cities)
+        assert heard("beckett.wav", how)?.text().contains("fail")
+        // The same sound at its own rate of 48 kHz, as in transcriber-test.
+        let original = heard("two_cities.wav", how)?
+        assert well_formed(original)
+        assert original.text().contains("best of times")
+    } } } }
+}
+
+@tag("models") @timeout(ms: 300000)
+test "batch transcript lines carry well-formed timing and text" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        // Settings reach the engine, as transcriber-test's vad_threshold 0 does.
+        let how = Hearing { model: .Moonshine, settings: [Setting { name: "vad_threshold", value: "0" }] }
+        assert well_formed(heard("beckett.wav", how)?)
+    } } } }
+}
+
+@tag("models") @timeout(ms: 120000)
+test "empty audio yields no transcript lines" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let nothing: Vec<f32> = []
+        assert transcribe(Sound { samples: nothing }, Hearing { model: .Moonshine })?.lines.is_empty()
+    } } } }
+}
+
+@tag("models") @timeout(ms: 300000)
+test "key words and speakers are not ignored" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let with_words = heard("two_cities_16k.wav", Hearing { terms: ["Charles Dickens"], about: "A Tale of Two Cities" })?
+        assert with_words.text().contains("best of times")
+        // Without the words again, on the same open model.
+        assert heard("two_cities_16k.wav", Hearing { model: .Moonshine })?.text().contains("best of times")
+        let refused: Option<Transcript> = try heard("two_cities_16k.wav", Hearing { model: .Moonshine, speakers: true })
+        assert refused is .None
+    } } } }
+}
+
+@tag("models") @timeout(ms: 300000)
+test "transcriber-concurrency" {
+    provide { std.sys.Host } { provide { Sys, std.tasks.PoolTasks } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let first = asset("two_cities_16k.wav")?
+        let second = first.clone()
+        let both = scope {
+            let a = fork { try transcribe(first, Hearing { model: .Moonshine }) }
+            let b = fork { try transcribe(second, Hearing { model: .Moonshine }) }
+            let one = a.join_ok()
+            let two = b.join_ok()
+            one is .Ok(t) && t.text().contains("best of times") && two is .Ok(u) && u.text().contains("best of times")
+        }
+        assert both
+    } } } }
+}

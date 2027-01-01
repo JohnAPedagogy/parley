@@ -1,0 +1,10 @@
+namespace parley
+
+test "toMoonshineError keeps unrecognized codes as a generic MoonshineError" {
+    let failure = engine_failure("medium-streaming-en", parley.moonshine.Error { code: -99, message: "mystery" })
+    assert failure is Failure.Engine { code: -99, .. }
+    if failure is Failure.Engine { model, code, message } {
+        assert model == "medium-streaming-en"
+        assert message == "mystery"
+    }
+}

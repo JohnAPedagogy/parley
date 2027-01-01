@@ -1,0 +1,32 @@
+namespace parley
+
+/// Where sound comes in and goes out. Supply another layer for a phone line, a browser or a file.
+pub shareable service Device {
+    fn microphones() -> Vec<str> fails { Failure }
+    fn loudspeakers() -> Vec<str> fails { Failure }
+    /// Whether the microphone leaves out what the loudspeaker plays.
+    fn cancels_echo() -> bool
+    /// Opens the microphone, or releases it.
+    fn listen(on: bool) fails { Failure }
+    /// The sound since the last call. Waits up to 50 ms for some. Fails with `Ended` when no more will come.
+    fn read() -> Sound fails { Failure }
+    /// Plays after any sound that is still playing. Does not wait for the end.
+    fn play(sound: Sound) fails { Failure }
+    fn playing() -> bool
+    /// Stops every sound at once.
+    fn stop()
+}
+
+priv fn no_device() -> Failure { Failure.NoDevice { why: "this program has no sound hardware" } }
+
+/// For programs with no sound hardware, such as a server. Everything that needs it fails.
+pub layer Device.None: Device {
+    fn microphones() -> Vec<str> fails { Failure } { fail no_device() }
+    fn loudspeakers() -> Vec<str> fails { Failure } { fail no_device() }
+    fn cancels_echo() -> bool { false }
+    fn listen(on: bool) fails { Failure } { fail no_device() }
+    fn read() -> Sound fails { Failure } { fail no_device() }
+    fn play(sound: Sound) fails { Failure } { fail no_device() }
+    fn playing() -> bool { false }
+    fn stop() {}
+}

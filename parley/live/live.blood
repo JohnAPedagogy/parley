@@ -1,0 +1,33 @@
+namespace parley
+
+/// The real engines. Models are read from `setup.models`, opened on first use and kept open.
+pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, parley.moonshine.Library } {
+    // Calls to one Moonshine model wait for each other, so one lock covers the models and their key words.
+    let models: std.sync.Mutex<Map<str, Opened>> = std.sync.Mutex.new(Map.new<str, Opened>())
+
+    fn transcribe(sound: Sound, how: Hearing) -> Transcript fails { Failure } {
+        if how.speakers { fail Failure.Unsupported { what: "speakers are not told apart yet" } }
+        let pick = choose(setup, how, false)?
+        let lines: Vec<Line> = []
+        if !sound.samples.is_empty() {
+            let key = opened_name(pick, how.settings)
+            let found = models.with { mut open =>
+                if !open.contains(key) {
+                    let handle = open_moonshine(pick, how.settings)?
+                    open.insert(key.clone(), Opened { handle: handle })
+                }
+                let model = open.remove(key).unwrap_or(Opened { handle: -1 })
+                let result = try recording_lines(mut model, sound, how)
+                open.insert(key.clone(), move model)
+                result
+            }
+            match found {
+                .Ok(got) => for line in got { lines.push(line_of(line, sound)) }
+                .Err(e) => fail engine_failure(pick.name, e)
+            }
+        }
+        Transcript { lines: move lines, model: pick.model, language: how.language.clone() }
+    }
+
+    fn languages() -> Vec<str> fails { Failure } { ["ar", "de", "en", "es", "ja", "ko", "tl", "uk", "vi", "zh"] }
+}
