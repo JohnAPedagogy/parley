@@ -13,3 +13,9 @@ pub enum Failure {
     Ended
     Engine { model: str, code: i32, message: str }
 }
+
+/// Everything that needs an engine. Each slice adds its own operations.
+pub shareable service Speech {
+    fn transcribe(sound: Sound, how: Hearing) -> Transcript fails { Failure }
+    fn languages() -> Vec<str> fails { Failure }
+}

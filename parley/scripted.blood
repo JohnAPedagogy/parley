@@ -1,0 +1,13 @@
+namespace parley
+
+/// For tests. Transcribing returns these lines, one for each second, whatever the sound is.
+pub layer Speech.Scripted(move script: Vec<str>): Speech {
+    fn transcribe(sound: Sound, how: Hearing) -> Transcript {
+        let lines: Vec<Line> = []
+        for i in 0..script.len() {
+            lines.push(Line { text: script[i].clone(), start: i.to_f64(), end: (i + 1).to_f64(), speaker: 1, sound: sound.clone() })
+        }
+        Transcript { lines: move lines, model: if how.model == .Auto { .Parakeet } else { how.model }, language: how.language.clone() }
+    }
+    fn languages() -> Vec<str> { ["en"] }
+}

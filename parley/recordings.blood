@@ -1,0 +1,103 @@
+namespace parley
+
+/// One word that was heard. Times are in seconds from the start of the sound. Speakers count from 1; 0 means unknown.
+pub struct Word {
+    pub text: str
+    pub start: f64
+    pub end: f64
+    pub speaker: u32 = 0
+    /// From 0 to 1.
+    pub confidence: f64 = 1.0
+}
+
+/// A stretch of speech, such as a sentence, with its text, its times and its sound.
+pub struct Line {
+    pub text: str
+    pub start: f64
+    pub end: f64
+    pub speaker: u32 = 0
+    pub words: Vec<Word> = []
+    /// Other readings, best first. Filled only when a setting asks for them.
+    pub others: Vec<str> = []
+    /// Filled only when `translate_to` asks for it.
+    pub translation: str = ""
+    pub sound: Sound
+}
+
+/// Everything that was heard in a recording, and the model that heard it.
+pub struct Transcript {
+    pub lines: Vec<Line>
+    pub model: Model
+    /// The language that was asked for, or the one that the model found.
+    pub language: str
+}
+
+/// The models that can listen. `Auto` lets the library choose.
+@derive(Copy, Eq, Show)
+pub enum Model {
+    Auto
+    Parakeet
+    Nemotron
+    Moonshine
+}
+
+/// A setting of the engine itself, passed on unchanged. A name that the engine does not know is an error.
+pub struct Setting {
+    pub name: str
+    pub value: str
+}
+
+/// How to listen. Every field has a default.
+pub struct Hearing {
+    /// "auto" lets the model find out, if it can.
+    pub language: str = "en"
+    pub model: Model = .Auto
+    /// A model file or folder to use instead of the library's choice.
+    pub model_file: str = ""
+    /// Words to listen for.
+    pub terms: Vec<str> = []
+    /// Any text that holds unusual words, such as an agenda or a product list.
+    pub about: str = ""
+    pub speakers: bool = false
+    /// A language to translate into as well. Empty means no translation.
+    pub translate_to: str = ""
+    /// How often a live draft is brought up to date.
+    pub update_ms: u64 = 500
+    pub settings: Vec<Setting> = []
+}
+
+/// Turns a recording of any length into text.
+pub fn transcribe(sound: Sound, how: Hearing = Hearing {}) -> Transcript needs { Speech } fails { Failure } {
+    Speech.transcribe(sound, how)?
+}
+
+/// The languages that recordings can be in.
+pub fn languages() -> Vec<str> needs { Speech } fails { Failure } { Speech.languages()? }
+
+/// All lines as one text.
+pub fn Transcript.text(t: Transcript) -> str {
+    std.text.join(t.lines.map { l => l.text.clone() }, " ")
+}
+
+/// The lines as subtitles in the SubRip format.
+pub fn Transcript.to_srt(t: Transcript) -> str {
+    let out = ""
+    for i in 0..t.lines.len() {
+        out.push("${i + 1}\n${stamp(t.lines[i].start)} --> ${stamp(t.lines[i].end)}\n${t.lines[i].text}\n\n")
+    }
+    out
+}
+
+// Seconds as HH:MM:SS,mmm, rounded to the nearest millisecond.
+priv fn stamp(seconds: f64) -> str {
+    let ms = (seconds * 1000.0 + 0.5).to_u64()
+    "${padded(ms / 3600000, 2)}:${padded(ms / 60000 % 60, 2)}:${padded(ms / 1000 % 60, 2)},${padded(ms % 1000, 3)}"
+}
+
+priv fn padded(value: u64, width: u64) -> str {
+    let digits = "$value"
+    let out = ""
+    for i in digits.len()..width { out.push("0") }
+    out.push(digits)
+    out
+}

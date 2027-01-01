@@ -2,6 +2,10 @@
 Package {
     name: "parley"
     version: "0.1.0"
-    caps: [.Fs]
+    caps: [.Fs, .Env]
+    deps: [
+        Dep { name: "parley.moonshine", allow_ffi: true, caps: [.Env] },
+        Dep { name: "parley.native", allow_ffi: true, caps: [.Env] },
+    ]
     test_caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Random, .Net, .Scheduler]
 }

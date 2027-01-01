@@ -1,0 +1,10 @@
+namespace parley
+
+/// What `Speech.Live` needs to know: where the models are, and how to run them.
+pub struct Setup {
+    /// The folder that holds the models.
+    pub models: str
+    pub graphics_card: bool = false
+    /// The folder of the model for meaning. Empty means the best one that is there.
+    pub meaning_model: str = ""
+}

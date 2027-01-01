@@ -1,0 +1,25 @@
+namespace parley
+
+test "a scripted transcript has text and subtitles" {
+    provide { Speech.Scripted(["Hello.", "World."]) } {
+        let t = transcribe(Sound { samples: [0.0] })?
+        assert t.lines.len() == 2
+        assert t.text() == "Hello. World."
+        assert t.to_srt() == "1\n00:00:00,000 --> 00:00:01,000\nHello.\n\n2\n00:00:01,000 --> 00:00:02,000\nWorld.\n\n"
+        assert t.model == .Parakeet
+        assert t.language == "en"
+        assert languages()? == ["en"]
+    }
+}
+
+test "subtitle times carry hours and milliseconds" {
+    assert stamp(0.0) == "00:00:00,000"
+    assert stamp(1.0005) == "00:00:01,001"
+    assert stamp(59.9999) == "00:01:00,000"
+    assert stamp(3725.25) == "01:02:05,250"
+}
+
+@target(os: "windows")
+test "the system layers find the engine DLLs" {
+    provide { std.sys.Host } { provide { Sys } { assert parley.native.Library.dlls() == 1 } }
+}
