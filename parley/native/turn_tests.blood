@@ -1,0 +1,41 @@
+namespace parley.native
+
+// The preparation of sound for Smart Turn. It needs no model.
+
+priv fn features_of(samples: Vec<f32>) -> Vec<f32> needs { C } {
+    let out: Vec<f32> = Vec.filled(64000, 0.0)
+    C.turn_features(samples.view_of(), mut out)
+    out
+}
+
+// The value for mel band `band` in frame `frame`.
+priv fn at(features: Vec<f32>, band: u64, frame: u64) -> f32 { features[band * 800 + frame] }
+
+priv fn is_value(got: f32, want: f32) -> bool { std.f32.abs(got - want) <= 0.001 }
+
+@target(os: "windows")
+test "features of a sine" {
+    provide { std.sys.Host } { provide { C } {
+        let samples: Vec<f32> = []
+        for i in 0..32000u64 {
+            let t = i.to_f64() / 16000.0
+            samples.push((0.5 * std.f64.sin(2.0 * 3.141592653589793 * 440.0 * t)).to_f32())
+        }
+        let f = features_of(samples)
+        assert is_value(at(f, 0, 0), -0.1855)
+        assert is_value(at(f, 11, 700), 1.8145)
+        assert is_value(at(f, 10, 700), 1.7250)
+        assert is_value(at(f, 12, 700), 1.6698)
+        assert is_value(at(f, 11, 799), 1.8120)
+        assert is_value(at(f, 40, 700), -0.1855)
+    } }
+}
+
+@target(os: "windows")
+test "features of silence" {
+    provide { std.sys.Host } { provide { C } {
+        let samples: Vec<f32> = Vec.filled(16000, 0.0)
+        let f = features_of(samples)
+        for x in f { assert is_value(x, -1.5) }
+    } }
+}

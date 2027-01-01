@@ -1,0 +1,33 @@
+namespace parley
+
+// Smart Turn's model is not on this computer, so only what comes before it is tried.
+
+priv fn feature_near(got: f32, want: f32) -> bool { std.f32.abs(got - want) <= 0.001 }
+
+@target(os: "windows")
+test "features of a recording" {
+    provide { std.sys.Host } { provide { Sys } {
+        let clip = asset("two_cities_16k.wav")?
+        let f = parley.native.Turns.features(Sound.part(clip, 0, 80000).samples)
+        assert feature_near(f[0], -0.0387)
+        assert feature_near(f[10 * 800 + 500], 0.8914)
+        assert feature_near(f[40 * 800 + 600], 0.9255)
+        assert feature_near(f[79 * 800 + 799], 0.3061)
+        let sum = 0.0
+        for x in f { sum += std.f32.to_f64(x) }
+        assert std.f64.abs(sum / 64000.0 - 0.4159) <= 0.001
+    } }
+}
+
+test "a missing Smart Turn model is reported" {
+    provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            let refused = try { turn_finished(Sound { samples: [0.0], rate: 16000 })?
+                "" } catch {
+                Failure.NoModel { name, fix } => name.clone()
+                e => ""
+            }
+            assert refused == "smart-turn-v3.2-cpu"
+        } } }
+    } }
+}

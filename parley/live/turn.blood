@@ -1,0 +1,26 @@
+namespace parley
+
+// Smart Turn tells whether a speaker has finished, from the sound of the last 8 seconds.
+
+const TURN_MODEL: str = "smart-turn-v3.2-cpu"
+
+priv fn turn_score(model: std.sync.Mutex<u64>, setup: Setup, sound: Sound) -> f64 needs { parley.native.Turns, std.sys.Fs } fails { Failure } {
+    let path = "${setup.models}/turn/$TURN_MODEL.onnx"
+    let here = std.sys.Fs.exists(path) catch { _ => false }
+    if !here { fail Failure.NoModel { name: TURN_MODEL.clone(), fix: "download $TURN_MODEL.onnx from pipecat-ai/smart-turn-v3 to $path" } }
+    let heard = at_rate(sound, 16000)
+    let found: Result<f64, parley.native.TurnError> = model.with { mut open =>
+        try {
+            if open == 0 { open = parley.native.Turns.open(path)? }
+            parley.native.Turns.score(open, heard.samples)?
+        }
+    }
+    match found {
+        .Ok(score) => score
+        .Err(e) => fail Failure.Engine { model: TURN_MODEL.clone(), code: -1, message: e.message.clone() }
+    }
+}
+
+priv fn close_turn_model(model: std.sync.Mutex<u64>) needs { parley.native.Turns } {
+    model.with { mut open => if open != 0 { parley.native.Turns.close(open) } }
+}

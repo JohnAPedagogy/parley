@@ -1,4 +1,4 @@
 namespace parley
 
 /// The C functions of the engines and of Parley's own C files, for `main` and tests to provide.
-pub layer Sys = { parley.native.C, parley.native.Library.Real, parley.native.Cards.Real, parley.moonshine.C, parley.moonshine.Library.Real, parley.nemo.C, parley.nemo.Library.Real }
+pub layer Sys = { parley.native.C, parley.native.Library.Real, parley.native.Cards.Real, parley.native.Turns.Real, parley.moonshine.C, parley.moonshine.Library.Real, parley.nemo.C, parley.nemo.Library.Real }

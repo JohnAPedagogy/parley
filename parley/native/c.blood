@@ -14,6 +14,11 @@ pub shareable extern service C {
     fn playing(out: u64) -> i32 = "parley_sound_playing"
     fn stop_playback(out: u64) = "parley_sound_stop"
     fn close_playback(out: u64) = "parley_sound_close_playback"
+    // Smart Turn, in turn.c. `features` holds 80 bands of 800 values. A result other than 0 leaves its reason in `why`.
+    fn turn_features(samples: [f32], mut features: [f32]) = "parley_turn_features"
+    fn turn_open(model_path: [u8], mut turn: u64, mut why: [u8]) -> i32 = "parley_turn_open"
+    fn turn_score(turn: u64, samples: [f32], mut score: f32, mut why: [u8]) -> i32 = "parley_turn_score"
+    fn turn_close(turn: u64) = "parley_turn_close"
     // For the tests of the device "parley-test".
     fn test_longest_capture_ms(mic: u64) -> u32 = "parley_sound_test_longest_capture_ms"
     fn test_blocks(out: u64) -> u64 = "parley_sound_test_blocks"

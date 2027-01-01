@@ -25,3 +25,6 @@ pub fn play(sound: Sound) needs { Speech } fails { Failure } { Speech.play(sound
 pub fn say(text: str, voice: Voice = Voice {}) needs { Speech } fails { Failure } {
     play(synthesize(text, voice)?)?
 }
+
+/// How likely it is that the speaker has finished, from the sound: above 0.5 is finished.
+pub fn turn_finished(sound: Sound) -> f64 needs { Speech } fails { Failure } { Speech.turn_finished(sound)? }

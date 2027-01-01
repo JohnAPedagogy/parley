@@ -1,7 +1,7 @@
 namespace parley
 
 /// The real engines. Models are read from `setup.models`, opened on first use and kept open.
-pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std.sys.Clock, parley.moonshine.Library, parley.nemo.Library } {
+pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std.sys.Clock, parley.moonshine.Library, parley.nemo.Library, parley.native.Turns } {
     // Calls to one Moonshine model wait for each other, so one lock covers the models and their key words.
     let models: std.sync.Mutex<Map<str, Opened>> = std.sync.Mutex.new(Map.new<str, Opened>())
     // Open Parakeet models, under their file. Calls wait for each other.
@@ -18,6 +18,11 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
     defer close_meaning_model(meanings)
 
     fn meaning(text: str) -> Vec<f32> fails { Failure } { meaning_of(meanings, setup, text)? }
+
+    let turn_model: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    defer close_turn_model(turn_model)
+
+    fn turn_finished(sound: Sound) -> f64 fails { Failure } { turn_score(turn_model, setup, sound)? }
 
     let replies: std.sync.Mutex<Map<u32, Replying>> = std.sync.Mutex.new(Map.new<u32, Replying>())
     let reply_numbers: std.sync.Mutex<u32> = std.sync.Mutex.new(0u32)

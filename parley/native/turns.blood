@@ -1,0 +1,43 @@
+namespace parley.native
+
+/// Why Smart Turn could not be used.
+pub struct TurnError {
+    pub message: str
+}
+
+/// Smart Turn, from turn.c, for packages that may not call C themselves.
+pub shareable service Turns {
+    /// The 80 bands of 800 values that the model is given.
+    fn features(samples: Vec<f32>) -> Vec<f32>
+    fn open(model_path: str) -> u64 fails { TurnError }
+    /// The probability that the speaker has finished. The sound is 16,000 samples a second.
+    fn score(turn: u64, samples: Vec<f32>) -> f64 fails { TurnError }
+    fn close(turn: u64)
+}
+
+priv fn reason(bytes: Vec<u8>) -> str {
+    let size: u64 = 0
+    while size < bytes.len() && bytes[size] != 0 { size += 1 }
+    try { std.text.from_utf8_slice(bytes[0..size])? } catch { _ => "Smart Turn failed" }
+}
+
+pub layer Turns.Real: Turns needs { C } {
+    fn features(samples: Vec<f32>) -> Vec<f32> {
+        let out: Vec<f32> = Vec.filled(64000, 0.0)
+        C.turn_features(samples.view_of(), mut out)
+        out
+    }
+    fn open(model_path: str) -> u64 fails { TurnError } {
+        let turn: u64 = 0
+        let why: Vec<u8> = Vec.filled(512, 0)
+        if C.turn_open(std.bytes.of_str(model_path), mut turn, mut why) != 0 { fail TurnError { message: reason(why) } }
+        turn
+    }
+    fn score(turn: u64, samples: Vec<f32>) -> f64 fails { TurnError } {
+        let score: f32 = 0.0
+        let why: Vec<u8> = Vec.filled(512, 0)
+        if C.turn_score(turn, samples.view_of(), mut score, mut why) != 0 { fail TurnError { message: reason(why) } }
+        std.f32.to_f64(score)
+    }
+    fn close(turn: u64) { C.turn_close(turn) }
+}

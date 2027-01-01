@@ -4,7 +4,7 @@ namespace parley
 
 test "constructing with no model buffer throws" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
-        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
             let refused = try { meaning("hello")?
                 "" } catch {
                 Failure.NoModel { name, fix } => name.clone()
@@ -18,7 +18,7 @@ test "constructing with no model buffer throws" {
 test "a meaning is worked out once for each text" {
     provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
         std.sys.Fs.make_dir_all("/m/meaning")?
-        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m", meaning_model: "/m/meaning" }) } {
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m", meaning_model: "/m/meaning" }) } {
             let _ = meaning("yes")?
             let _ = meaning("yes")?
             let _ = meaning("no")?

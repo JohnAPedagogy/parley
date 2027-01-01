@@ -18,6 +18,7 @@ pub layer Speech.Scripted(move script: Vec<str>): Speech {
     fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound { Sound { samples: Vec.filled(2400, 0.0), rate: 24000 } }
     fn play(sound: Sound) {}
     fn meaning(text: str) -> Vec<f32> { word_counts(text) }
+    fn turn_finished(sound: Sound) -> f64 { 1.0 }
     fn ears_open(how: Hearing, microphone: bool) -> u32 { 1 }
     fn ears_feed(ears: u32, sound: Sound) {}
     fn ears_hear(ears: u32) -> Heard {
