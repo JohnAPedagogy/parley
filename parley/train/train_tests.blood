@@ -1,0 +1,59 @@
+namespace parley.train
+
+// A stand-in for each original program: it writes its name and arguments to `got.txt`.
+const STAND_IN: str = "import os, sys\nopen(os.environ['GOT'], 'a').write(os.path.basename(sys.argv[0]) + ' ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+
+// Makes the stand-ins in a folder, runs `work` with a Python that finds them, and gives what they were told.
+priv fn told(work: (mut parley.python.Session, str) -> () fails E) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { E, parley.python.Error, std.sys.IoError, std.Malformed } {
+    let dir = std.r#test.TempDir.with_prefix("train")?
+    defer closed(move dir)
+    let root = dir.path().clone()
+    let got = std.path.join(root, "got.txt")
+    std.sys.Fs.make_dir_all("$root/moonshine_voice/lora")?
+    std.sys.Fs.make_dir_all("$root/examples/asr")?
+    std.sys.write_text("$root/moonshine_voice/__init__.py", "")?
+    std.sys.write_text("$root/moonshine_voice/lora/__init__.py", "")?
+    std.sys.write_text("$root/moonshine_voice/lora/__main__.py", STAND_IN)?
+    std.sys.write_text("$root/examples/asr/speech_to_text_finetune.py", STAND_IN)?
+    std.sys.write_text("$root/convert_model.py", STAND_IN)?
+    let python = parley.python.open()?
+    defer parley.python.Session.close(move python)
+    python.set("root", root)?
+    python.set("got", got)?
+    python.run("import os, sys; sys.path.insert(0, root); os.environ['GOT'] = got")?
+    work(mut python, root)?
+    std.sys.Fs.read_text(got)?
+}
+
+priv fn closed(move dir: std.r#test.TempDir) needs { std.sys.Fs } {
+    try { std.r#test.TempDir.close(move dir)? } catch { _ => {} }
+}
+
+priv fn job() -> Job { Job { recordings: "train.json", check: "dev.json", output: "out", settings: ["--seed", "7"] } }
+
+@timeout(ms: 120000)
+test "Moonshine's trainer is given the recordings, and then exports" {
+    provide { std.sys.Host } {
+        let got = told({ python, root => moonshine(mut python, job())? })?
+        let lines = got.lines()
+        assert lines.len() == 2
+        assert lines[0] == "__main__.py --train-manifest train.json --eval-manifest dev.json --output-dir out --eval --seed 7"
+        assert lines[1] == "__main__.py --export --model out --output-dir out/runtime"
+    }
+}
+
+@timeout(ms: 120000)
+test "NeMo's fine-tuning script is given the model to start from" {
+    provide { std.sys.Host } {
+        let got = told({ python, root => parakeet(mut python, job(), root, "p.nemo", 3)? })?
+        assert got.trim() == "speech_to_text_finetune.py init_from_nemo_model=p.nemo model.train_ds.manifest_filepath=train.json model.validation_ds.manifest_filepath=dev.json exp_manager.exp_dir=out trainer.max_epochs=3 --seed 7"
+    }
+}
+
+@timeout(ms: 120000)
+test "the converter is given the trained model and the file to write" {
+    provide { std.sys.Host } {
+        let got = told({ python, root => convert(mut python, root, "best.nemo", "mine.gguf")? })?
+        assert got.trim() == "convert_model.py best.nemo --outfile mine.gguf --outtype q8_0"
+    }
+}

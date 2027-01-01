@@ -48,8 +48,13 @@ while True:
                 head['shape'] = [len(value)]
                 payload = value.tobytes()
         elif op == 'script':
-            sys.argv = json.loads(raw)
-            runpy.run_path(sys.argv[0], run_name='__main__')
+            args = json.loads(raw)
+            if args[0] == '-m':
+                sys.argv = args[1:]
+                runpy.run_module(args[1], run_name='__main__', alter_sys=True)
+            else:
+                sys.argv = args
+                runpy.run_path(args[0], run_name='__main__')
         answer(head, payload)
     except BaseException as e:
         if isinstance(e, SystemExit) and e.code in (None, 0):
@@ -232,7 +237,7 @@ pub fn Session.array(mut s: Session, expression: str) -> Array needs { std.sys.P
     Array { shape: got.shape.clone(), values: move values }
 }
 
-/// Runs a whole Python program, and waits until it is done.
+/// Runs a whole Python program, and waits until it is done. `["-m", name, ...]` runs a module.
 pub fn Session.script(mut s: Session, args: Vec<str>) needs { std.sys.Process } fails { Error } {
     if args.is_empty() { fail Error { kind: "ValueError", message: "no program was named" } }
     let _ = call(mut s, "script", "", [], std.bytes.of_str(std.json.encode(args)).view_of())?

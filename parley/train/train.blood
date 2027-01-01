@@ -1,0 +1,44 @@
+namespace parley.train
+
+// These start the original programs. Paths are written the way that the Python sees them.
+
+/// What to train on, and where the result goes.
+pub struct Job {
+    pub recordings: str
+    pub check: str
+    pub output: str
+    /// Further arguments for the original program, passed on unchanged.
+    pub settings: Vec<str> = []
+}
+
+priv fn with_settings(mut args: Vec<str>, job: Job) {
+    for a in job.settings { args.push(a.clone()) }
+}
+
+/// Trains Moonshine, scores it, and exports it for the C library into the folder `runtime` under the output.
+pub fn moonshine(mut python: parley.python.Session, job: Job) needs { std.sys.Process } fails { parley.python.Error } {
+    let args: Vec<str> = ["-m", "moonshine_voice.lora", "--train-manifest", job.recordings.clone(), "--eval-manifest", job.check.clone(), "--output-dir", job.output.clone(), "--eval"]
+    with_settings(mut args, job)
+    python.script(args)?
+    python.script(["-m", "moonshine_voice.lora", "--export", "--model", job.output.clone(), "--output-dir", "${job.output}/runtime"])?
+}
+
+/// Trains Parakeet, starting from a `.nemo` file. `source` is the folder with NeMo's source code.
+pub fn parakeet(mut python: parley.python.Session, job: Job, source: str, start_from: str, rounds: u32 = 10) needs { std.sys.Process } fails { parley.python.Error } {
+    let args: Vec<str> = [
+        "$source/examples/asr/speech_to_text_finetune.py",
+        "init_from_nemo_model=$start_from",
+        "model.train_ds.manifest_filepath=${job.recordings}",
+        "model.validation_ds.manifest_filepath=${job.check}",
+        "exp_manager.exp_dir=${job.output}",
+        "trainer.max_epochs=$rounds",
+    ]
+    with_settings(mut args, job)
+    python.script(args)?
+}
+
+/// Turns a trained `.nemo` file into the GGUF file that the C library reads. `source` is the folder with
+/// NeMo-Speech.cpp's source code.
+pub fn convert(mut python: parley.python.Session, source: str, model: str, output: str) needs { std.sys.Process } fails { parley.python.Error } {
+    python.script(["$source/convert_model.py", model.clone(), "--outfile", output.clone(), "--outtype", "q8_0"])?
+}

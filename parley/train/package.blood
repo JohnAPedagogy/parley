@@ -1,0 +1,7 @@
+/// Training, by the programs of the two projects.
+Package {
+    name: "parley.train"
+    caps: [.Process]
+    test_caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Random, .Net, .Scheduler]
+    deps: [Dep { name: "parley.python", caps: [.Process] }]
+}
