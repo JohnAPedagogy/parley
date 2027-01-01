@@ -316,5 +316,8 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
         }
     }
 
-    fn play(sound: Sound) fails { Failure } { fail Failure.Unsupported { what: "this build cannot play sound yet" } }
+    fn play(sound: Sound) fails { Failure } {
+        Device.play(sound)?
+        while Device.playing() { std.time.sleep(std.time.millis(20)) }
+    }
 }
