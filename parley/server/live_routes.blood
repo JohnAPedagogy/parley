@@ -1,0 +1,275 @@
+namespace parley.server
+
+// Listeners and replies: things that stay open between requests.
+
+// How many events of one listener are kept for a caller that asks again.
+const EVENTS: u64 = 1000
+
+/// Something heard by a listener. `cursor` counts up from 1.
+@derive(std.Json)
+pub struct Event {
+    pub cursor: u64
+    pub kind: str
+    pub text: str
+    pub start_ms: u64
+    pub end_ms: u64
+    pub speaker: u32
+}
+
+pub struct Listener {
+    pub ears: u32
+    pub next_seq: u64 = 0
+    pub last_sound: str = ""
+    pub finished: bool = false
+    pub heard: u64 = 0
+    pub events: Vec<Event> = []
+}
+
+pub struct Speaking {
+    pub reply: u32
+    pub next_seq: u64 = 0
+    pub last_piece: str = ""
+    pub finished: bool = false
+    pub sounds: Vec<str> = []
+}
+
+@derive(std.Json)
+struct ListenerBody { source: str, how: Option<HowBody> }
+
+@derive(std.Json)
+struct ChunkBody { seq: u64, sound_id: str }
+
+@derive(std.Json)
+struct TermsBody { terms: Vec<str>, about: Option<str> }
+
+@derive(std.Json)
+struct OnBody { on: bool }
+
+@derive(std.Json)
+struct ReplyBody { voice: Option<VoiceBody>, play: Option<bool> }
+
+@derive(std.Json)
+struct PieceBody { seq: u64, piece: str }
+
+@derive(std.Json)
+struct ListenerMade { listener_id: str }
+
+@derive(std.Json)
+struct ReplyMade { reply_id: str }
+
+@derive(std.Json)
+struct Events { events: Vec<Event> }
+
+@derive(std.Json)
+struct ReplyState { done: bool, speaking: bool }
+
+@derive(std.Json)
+struct Sounds { sounds: Vec<str>, done: bool }
+
+@derive(std.Json)
+struct Expected { code: str, message: str, request_id: str, expected_seq: u64 }
+
+priv fn out_of_turn(expected: u64) -> Response needs { Store } {
+    json(409, std.json.encode(Expected { code: "wrong_sequence", message: "The next piece has another number.", request_id: Store.request_id(), expected_seq: expected }))
+}
+
+priv fn milliseconds(seconds: f64) -> u64 { (seconds * 1000.0 + 0.5).to_u64() }
+
+priv fn event(kind: str, line: parley.Line) -> Event {
+    Event { cursor: 0, kind: kind.clone(), text: line.text.clone(), start_ms: milliseconds(line.start), end_ms: milliseconds(line.end), speaker: line.speaker }
+}
+
+priv fn add(mut l: Listener, move e: Event) {
+    let e = move e
+    l.heard += 1
+    e.cursor = l.heard
+    l.events.push(move e)
+    if l.events.len() > EVENTS { l.events = l.events.slice(l.events.len() - EVENTS, l.events.len()) }
+}
+
+// Takes what the listener has heard, until it has been quiet for a few looks.
+priv fn poll(mut l: Listener) needs { parley.Speech } fails { parley.Failure } {
+    let quiet: u32 = 0
+    for turn in 0..200 {
+        match parley.Speech.ears_hear(l.ears)? {
+            .Draft { line } => add(mut l, event("draft", line))
+            .Finished { line } => add(mut l, event("finished", line))
+            .Relabelled { line } => add(mut l, event("relabelled", line))
+            .Waiting { at } => {
+                quiet += 1
+                if quiet == 3 { break }
+                continue
+            }
+            .Ended => break
+        }
+        quiet = 0
+    }
+}
+
+priv fn listeners(req: Request, parts: Vec<str>, limits: Limits) -> Response needs { parley.Speech, Store } {
+    if parts.len() == 3 { return if req.method == "POST" { open_listener(req, limits) } else { wrong_method() } }
+    let id = parts[3].clone()
+    if parts.len() == 4 {
+        if req.method != "DELETE" { return wrong_method() }
+        // Closing twice is not an error.
+        if Store.take_listener(id) is .Some(l) { parley.Speech.ears_close(l.ears) }
+        return no_content()
+    }
+    if parts.len() != 5 { return missing() }
+    let wanted = match parts[4] {
+        "chunks" | "finish" => "POST"
+        "events" => "GET"
+        "terms" | "spelling" | "mute" => "PUT"
+        _ => return missing()
+    }
+    if req.method != wanted { return wrong_method() }
+    let .Some(found) = Store.take_listener(id) else { return unknown() }
+    let l = found.clone()
+    let response = try { on_listener(req, parts[4], mut l)? } catch { failure => failed(failure) }
+    Store.keep_listener(id, l)
+    response
+}
+
+priv fn open_listener(req: Request, limits: Limits) -> Response needs { parley.Speech, Store } {
+    let body = try { std.json.decode_bytes<ListenerBody>(req.body.view_of())? } catch {
+        std.json.Bad { .. } => return problem(400, "bad_request", "Send JSON with the string source.")
+    }
+    let microphone = body.source == "microphone"
+    if !microphone && body.source != "stream" { return problem(422, "invalid_value", "source is stream or microphone.", "source") }
+    if microphone && !limits.devices { return forbidden("The server's microphone may not be used.") }
+    if Store.live() >= limits.max_live { return too_many() }
+    let how = match hearing_of(body.how) {
+        .Ok(h) => h.clone()
+        .Err(refusal) => return problem(422, "invalid_value", refusal, "how.model")
+    }
+    try {
+        let ears = parley.Speech.ears_open(how, microphone)?
+        let id = Store.add_listener(Listener { ears: ears })
+        json(201, std.json.encode(ListenerMade { listener_id: id.clone() }), "/v1/listeners/$id")
+    } catch { failure => failed(failure) }
+}
+
+priv fn on_listener(req: Request, action: str, mut l: Listener) -> Response needs { parley.Speech, Store } fails { parley.Failure } {
+    match action {
+        "chunks" => {
+            let body = try { std.json.decode_bytes<ChunkBody>(req.body.view_of())? } catch {
+                std.json.Bad { .. } => return problem(400, "bad_request", "Send JSON with seq and sound_id.")
+            }
+            if l.finished { return problem(409, "finished", "The listener takes no more sound.") }
+            if body.seq + 1 == l.next_seq && body.sound_id == l.last_sound { return no_content() }
+            if body.seq != l.next_seq { return out_of_turn(l.next_seq) }
+            let .Some(sound) = Store.sound(body.sound_id) else { return unknown() }
+            parley.Speech.ears_feed(l.ears, sound)?
+            l.next_seq += 1
+            l.last_sound = body.sound_id.clone()
+        }
+        "events" => {
+            let after = number_in(req.query, "after")
+            poll(mut l)?
+            if !l.events.is_empty() && after + 1 < l.events[0].cursor { return problem(410, "expired", "These events are no longer kept.") }
+            let newer: Vec<Event> = []
+            for e in l.events { if e.cursor > after { newer.push(Event { cursor: e.cursor, kind: e.kind.clone(), text: e.text.clone(), start_ms: e.start_ms, end_ms: e.end_ms, speaker: e.speaker }) } }
+            return json(200, std.json.encode(Events { events: move newer }))
+        }
+        "finish" => {
+            if !l.finished { parley.Speech.ears_finish(l.ears)? }
+            l.finished = true
+        }
+        "terms" => {
+            let body = try { std.json.decode_bytes<TermsBody>(req.body.view_of())? } catch {
+                std.json.Bad { .. } => return problem(400, "bad_request", "Send JSON with the list terms.")
+            }
+            parley.Speech.ears_terms(l.ears, body.terms, body.about ?? "")?
+        }
+        _ => {
+            let body = try { std.json.decode_bytes<OnBody>(req.body.view_of())? } catch {
+                std.json.Bad { .. } => return problem(400, "bad_request", "Send JSON with on.")
+            }
+            if action == "mute" { parley.Speech.ears_mute(l.ears, body.on) } else { parley.Speech.ears_spelling(l.ears, body.on)? }
+        }
+    }
+    no_content()
+}
+
+// Keeps the sound that the reply has made so far.
+priv fn drain(mut s: Speaking) needs { parley.Speech, Store } fails { parley.Failure } {
+    loop () {
+        let .Some(sound) = parley.Speech.reply_next(s.reply)? else { break }
+        s.sounds.push(Store.put_sound(sound))
+        continue()
+    }
+}
+
+priv fn replies(req: Request, parts: Vec<str>, limits: Limits) -> Response needs { parley.Speech, Store } {
+    if parts.len() == 3 { return if req.method == "POST" { open_reply(req, limits) } else { wrong_method() } }
+    let id = parts[3].clone()
+    if parts.len() == 4 && req.method == "DELETE" {
+        if Store.take_reply(id) is .Some(s) { parley.Speech.reply_close(s.reply) }
+        return no_content()
+    }
+    let wanted = if parts.len() == 4 { "GET" } else {
+        match parts[4] {
+            "pieces" | "flush" | "finish" => "POST"
+            "sounds" => "GET"
+            _ => return missing()
+        }
+    }
+    if parts.len() > 5 { return missing() }
+    if req.method != wanted { return wrong_method() }
+    let .Some(found) = Store.take_reply(id) else { return unknown() }
+    let s = found.clone()
+    let action = if parts.len() == 4 { "state" } else { parts[4].clone() }
+    let response = try { on_reply(req, action, mut s)? } catch { failure => failed(failure) }
+    Store.keep_reply(id, s)
+    response
+}
+
+priv fn open_reply(req: Request, limits: Limits) -> Response needs { parley.Speech, Store } {
+    let body = try { std.json.decode_bytes<ReplyBody>(req.body.view_of())? } catch {
+        std.json.Bad { .. } => return problem(400, "bad_request", "Send JSON, with voice if wanted.")
+    }
+    let play = body.play ?? false
+    if play && !limits.devices { return forbidden("The server's loudspeaker may not be used.") }
+    if Store.live() >= limits.max_live { return too_many() }
+    let .Some(voice) = voice_of(body.voice) else { return unknown() }
+    try {
+        let reply = parley.Speech.reply_open(voice, play)?
+        let id = Store.add_reply(Speaking { reply: reply })
+        json(201, std.json.encode(ReplyMade { reply_id: id.clone() }), "/v1/replies/$id")
+    } catch { failure => failed(failure) }
+}
+
+priv fn on_reply(req: Request, action: str, mut s: Speaking) -> Response needs { parley.Speech, Store } fails { parley.Failure } {
+    match action {
+        "state" => {
+            drain(mut s)?
+            let speaking = parley.Speech.reply_speaking(s.reply)
+            return json(200, std.json.encode(ReplyState { done: s.finished && !speaking, speaking: speaking }))
+        }
+        "sounds" => {
+            drain(mut s)?
+            let after = number_in(req.query, "after")
+            let newer: Vec<str> = []
+            for i in 0..s.sounds.len() { if i >= after { newer.push(s.sounds[i].clone()) } }
+            return json(200, std.json.encode(Sounds { sounds: move newer, done: s.finished && !parley.Speech.reply_speaking(s.reply) }))
+        }
+        "pieces" => {
+            let body = try { std.json.decode_bytes<PieceBody>(req.body.view_of())? } catch {
+                std.json.Bad { .. } => return problem(400, "bad_request", "Send JSON with seq and piece.")
+            }
+            if s.finished { return problem(409, "finished", "The reply takes no more text.") }
+            if body.seq + 1 == s.next_seq && body.piece == s.last_piece { return no_content() }
+            if body.seq != s.next_seq { return out_of_turn(s.next_seq) }
+            parley.Speech.reply_push(s.reply, body.piece)?
+            s.next_seq += 1
+            s.last_piece = body.piece.clone()
+        }
+        "flush" => parley.Speech.reply_flush(s.reply)?
+        _ => {
+            if !s.finished { parley.Speech.reply_finish(s.reply)? }
+            s.finished = true
+        }
+    }
+    drain(mut s)?
+    no_content()
+}

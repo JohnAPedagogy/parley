@@ -39,6 +39,8 @@ struct VoiceBody {
     name: Option<str>
     language: Option<str>
     speed: Option<f64>
+    /// A copied voice.
+    id: Option<str>
 }
 
 @derive(std.Json)
@@ -47,22 +49,26 @@ struct SynthesisBody {
     voice: Option<VoiceBody>
 }
 
-priv fn json(status: u16, text: str, location: str = "") -> Response {
+fn json(status: u16, text: str, location: str = "") -> Response {
     Response { status: status, content_type: "application/json", body: std.bytes.of_str(text), location: location.clone() }
 }
 
-priv fn problem(status: u16, code: str, message: str, field: str = "") -> Response needs { Store } {
+fn problem(status: u16, code: str, message: str, field: str = "") -> Response needs { Store } {
     json(status, std.json.encode(Problem { code: code.clone(), message: message.clone(), request_id: Store.request_id(), field: field.clone() }))
 }
 
 priv fn plain(text: str) -> Response { Response { status: 200, content_type: "text/plain; charset=utf-8", body: std.bytes.of_str(text) } }
 
 // A failure of the library, in the words of the API.
-priv fn failed(failure: parley.Failure) -> Response needs { Store } {
+fn failed(failure: parley.Failure) -> Response needs { Store } {
     match failure {
         parley.Failure.NoModel { .. } => problem(409, "model_missing", "The model for this request is not installed.")
         parley.Failure.Unsupported { what } => problem(422, "unsupported_capability", what)
         parley.Failure.BadSound { .. } => problem(415, "unsupported_media", "The sound cannot be read.")
+        parley.Failure.NoDevice { .. } => problem(409, "device_unavailable", "This server has no microphone or loudspeaker.")
+        parley.Failure.NotUnderstood { .. } => problem(422, "not_understood", "The answer was not understood.")
+        parley.Failure.Stopped { .. } => problem(409, "stopped", "The speaker ended the conversation.")
+        parley.Failure.Ended => problem(409, "ended", "No more sound will come.")
         _ => problem(500, "engine_error", "The speech engine failed.")
     }
 }
@@ -75,8 +81,56 @@ priv fn token_matches(given: str, wanted: str) -> bool {
     difference == 0
 }
 
-/// The answer to a request. It reaches nothing but `parley.Speech` and `Store`.
-pub fn answer(req: Request, limits: Limits) -> Response needs { parley.Speech, Store } {
+fn unknown() -> Response needs { Store } { problem(404, "not_found", "There is no such resource.") }
+
+fn forbidden(why: str) -> Response needs { Store } { problem(403, "forbidden", why) }
+
+fn too_many() -> Response needs { Store } { problem(429, "too_many", "Close something that is open first.") }
+
+fn no_content() -> Response { Response { status: 204, content_type: "application/json", body: [] } }
+
+// The value of `name=` in a query, or 0.
+fn number_in(query: str, name: str) -> u64 {
+    let found: u64 = 0
+    for pair in query.split("&") {
+        if pair.starts_with("$name=") { found = std.num.parse_u64(pair[name.len() + 1..pair.len()]) ?? 0 }
+    }
+    found
+}
+
+// How to listen, from a request, or why it cannot be.
+fn hearing_of(how: Option<HowBody>) -> Result<parley.Hearing, str> {
+    let language = "en"
+    let model: parley.Model = .Auto
+    let terms: Vec<str> = []
+    if how is .Some(given) {
+        if given.language is .Some(asked) { language = asked.clone() }
+        if given.terms is .Some(asked) { terms = asked.clone() }
+        if given.model is .Some(asked) {
+            let .Some(known) = model_named(asked) else { return .Err("model is auto, parakeet, nemotron or moonshine.") }
+            model = known
+        }
+    }
+    .Ok(parley.Hearing { language: move language, model: model, terms: move terms })
+}
+
+// The voice that a request asks for. None means that it names a copied voice that there is not.
+fn voice_of(body: Option<VoiceBody>) -> Option<parley.Voice> needs { Store } {
+    let voice = parley.Voice {}
+    if body is .Some(given) {
+        if given.name is .Some(asked) { voice.name = asked.clone() }
+        if given.language is .Some(asked) { voice.language = asked.clone() }
+        if given.speed is .Some(asked) { voice.speed = asked }
+        if given.id is .Some(asked) {
+            let .Some(sample) = Store.voice(asked) else { return .None }
+            voice.sample = .Some(sample.clone())
+        }
+    }
+    .Some(move voice)
+}
+
+/// The answer to a request. It reaches nothing but `parley.Speech`, `Store` and the log.
+pub fn answer(req: Request, limits: Limits) -> Response needs { parley.Speech, Store, std.Log } {
     if !token_matches(req.token, limits.token) { return problem(401, "unauthorised", "A bearer token is needed.") }
     if req.body.len() > limits.body_bytes { return problem(413, "too_large", "The body is too large.") }
     let parts = req.path.split("/")
@@ -94,21 +148,24 @@ pub fn answer(req: Request, limits: Limits) -> Response needs { parley.Speech, S
             if parts.len() == 5 && (parts[4] == "text" || parts[4] == "srt") {
                 return if req.method == "GET" { fetch_transcript(parts[3], parts[4] == "srt") } else { wrong_method() }
             }
+            return more_answer(req, parts, limits)
         }
         "syntheses" => {
             if parts.len() == 3 { return if req.method == "POST" { synthesis(req) } else { wrong_method() } }
         }
         "voices" => {
-            if parts.len() == 3 { return if req.method == "GET" { voice_list(req.query) } else { wrong_method() } }
+            if parts.len() == 3 && req.method == "GET" { return voice_list(req.query) }
+            if parts.len() == 3 && req.method == "POST" { return more_answer(req, parts, limits) }
+            if parts.len() == 3 { return wrong_method() }
         }
-        _ => {}
+        _ => return more_answer(req, parts, limits)
     }
     missing()
 }
 
-priv fn missing() -> Response needs { Store } { problem(404, "not_found", "There is nothing here.") }
+fn missing() -> Response needs { Store } { problem(404, "not_found", "There is nothing here.") }
 
-priv fn wrong_method() -> Response needs { Store } { problem(405, "method_not_allowed", "This path does not take that method.") }
+fn wrong_method() -> Response needs { Store } { problem(405, "method_not_allowed", "This path does not take that method.") }
 
 priv fn upload(req: Request, limits: Limits) -> Response needs { Store } {
     let sound = try { parley.Sound.from_wav(req.body.view_of())? } catch {
@@ -121,11 +178,11 @@ priv fn upload(req: Request, limits: Limits) -> Response needs { Store } {
 }
 
 priv fn fetch_wav(id: str) -> Response needs { Store } {
-    let .Some(sound) = Store.sound(id) else { return missing() }
+    let .Some(sound) = Store.sound(id) else { return unknown() }
     Response { status: 200, content_type: "audio/wav", body: parley.Sound.wav(sound) }
 }
 
-priv fn model_named(name: str) -> Option<parley.Model> {
+fn model_named(name: str) -> Option<parley.Model> {
     let found: Option<parley.Model> = match name {
         "auto" => .Some(.Auto)
         "parakeet" => .Some(.Parakeet)
@@ -140,7 +197,7 @@ priv fn transcription(req: Request) -> Response needs { parley.Speech, Store } {
     let body = try { std.json.decode_bytes<TranscriptionBody>(req.body.view_of())? } catch {
         std.json.Bad { .. } => return problem(400, "bad_request", "Send JSON with the string sound_id, and how if wanted.")
     }
-    let .Some(sound) = Store.sound(body.sound_id) else { return missing() }
+    let .Some(sound) = Store.sound(body.sound_id) else { return unknown() }
     let language = "en"
     let model: parley.Model = .Auto
     let terms: Vec<str> = []
@@ -164,7 +221,7 @@ priv fn transcription(req: Request) -> Response needs { parley.Speech, Store } {
 }
 
 priv fn fetch_transcript(id: str, subtitles: bool) -> Response needs { Store } {
-    let .Some(transcript) = Store.transcript(id) else { return missing() }
+    let .Some(transcript) = Store.transcript(id) else { return unknown() }
     plain(if subtitles { transcript.to_srt() } else { transcript.text() })
 }
 
@@ -173,16 +230,9 @@ priv fn synthesis(req: Request) -> Response needs { parley.Speech, Store } {
         std.json.Bad { .. } => return problem(400, "bad_request", "Send JSON with the string text, and voice if wanted.")
     }
     if body.text.trim().is_empty() { return problem(400, "bad_request", "There is no text to speak.", "text") }
-    let name = "kokoro_af_heart"
-    let language = "en_us"
-    let speed: f64 = 1.0
-    if body.voice is .Some(voice) {
-        if voice.name is .Some(asked) { name = asked.clone() }
-        if voice.language is .Some(asked) { language = asked.clone() }
-        if voice.speed is .Some(asked) { speed = asked }
-    }
+    let .Some(voice) = voice_of(body.voice) else { return unknown() }
     try {
-        let sound = parley.synthesize(body.text, parley.Voice { name: name.clone(), language: language.clone(), speed: speed })?
+        let sound = parley.synthesize(body.text, voice)?
         let id = Store.put_sound(sound)
         json(201, std.json.encode(SoundMade { sound_id: id.clone(), duration_ms: sound.samples.len() * 1000 / std.num.max(1u64, sound.rate.to_u64()) }), "/v1/sounds/$id")
     } catch {

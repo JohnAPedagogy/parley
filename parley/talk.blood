@@ -49,6 +49,27 @@ pub linear struct Talk {
     priv held: Vec<Line>
 }
 
+/// A conversation that is put aside, for a program that holds many between one request and the next.
+pub struct TalkState {
+    priv ears: u32
+    priv manner: Manner
+    priv early: Vec<Line>
+    priv begun: Vec<Line>
+    priv held: Vec<Line>
+}
+
+/// Puts a conversation aside. The microphone stays open until `resume` and `close`.
+pub fn Talk.suspend(move t: Talk) -> TalkState {
+    let Talk { ears, manner, early, begun, held } = t
+    TalkState { ears: ears, manner: move manner, early: move early, begun: move begun, held: move held }
+}
+
+/// Takes up a conversation that was put aside.
+pub fn Talk.resume(move state: TalkState) -> Talk {
+    let TalkState { ears, manner, early, begun, held } = state
+    Talk { ears: ears, manner: move manner, early: move early, begun: move begun, held: move held }
+}
+
 /// Starts a conversation.
 pub fn Talk.open(move manner: Manner = Manner {}) -> Talk needs { Speech, std.Log } fails { Failure } {
     let ears = Speech.ears_open(manner.hearing, true)?

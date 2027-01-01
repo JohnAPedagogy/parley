@@ -32,7 +32,7 @@ test "the adapter reads method, path, query and token" {
 }
 
 test "the server answers through parley, and refuses a wrong token" {
-    provide { parley.Speech.Scripted([]), Store.Memory } {
+    provide { parley.Speech.Scripted([]), Store.Memory, std.Log.Null } {
         provide { Server.App(Limits { token: "secret" }) } {
             let refused = http.call_req(http.TestReq.post("/v1/transcriptions").bearer("wrong"))
             assert refused.status == 401u16

@@ -21,4 +21,10 @@ pub struct Limits {
     pub body_bytes: u64 = 26214400
     pub seconds: f64 = 120.0
     pub token: str
+    /// Whether callers may use the server's own microphone and loudspeaker.
+    pub devices: bool = false
+    /// The consents to copy a voice that the operator has collected.
+    pub consents: Vec<str> = []
+    /// How many listeners, replies and talks may be open at once.
+    pub max_live: u64 = 16
 }

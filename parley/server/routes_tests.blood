@@ -2,22 +2,22 @@ namespace parley.server
 
 priv fn limits() -> Limits { Limits { token: "secret" } }
 
-priv fn send(method: str, path: str, move body: Vec<u8>, query: str = "", token: str = "secret") -> Response needs { parley.Speech, Store } {
+priv fn send(method: str, path: str, move body: Vec<u8>, query: str = "", token: str = "secret") -> Response needs { parley.Speech, Store, std.Log } {
     answer(Request { method: method.clone(), path: path.clone(), query: query.clone(), token: token.clone(), body: move body }, limits())
 }
 
-priv fn get(path: str) -> Response needs { parley.Speech, Store } {
+priv fn get(path: str) -> Response needs { parley.Speech, Store, std.Log } {
     send("GET", path, [])
 }
 
-priv fn post(path: str, json: str) -> Response needs { parley.Speech, Store } { send("POST", path, std.bytes.of_str(json)) }
+priv fn post(path: str, json: str) -> Response needs { parley.Speech, Store, std.Log } { send("POST", path, std.bytes.of_str(json)) }
 
 priv fn one_wav(seconds: u64) -> Vec<u8> { parley.Sound.wav(parley.Sound { samples: Vec.filled(16000 * seconds, 0.0) }) }
 
 priv fn said(r: Response) -> str { std.text.from_utf8_slice(r.body.view_of()) catch { std.Malformed { .. } => "" } }
 
 test "upload, transcribe and read the text" {
-    provide { parley.Speech.Scripted(["Who is the good shepherd?"]), Store.Memory } {
+    provide { parley.Speech.Scripted(["Who is the good shepherd?"]), Store.Memory, std.Log.Null } {
         let up = send("POST", "/v1/sounds", one_wav(1))
         assert up.status == 201
         assert said(up) == "{\"sound_id\":\"snd_1\",\"duration_ms\":1000}"
@@ -33,7 +33,7 @@ test "upload, transcribe and read the text" {
 }
 
 test "synthesise and fetch the sound" {
-    provide { parley.Speech.Scripted([]), Store.Memory } {
+    provide { parley.Speech.Scripted([]), Store.Memory, std.Log.Null } {
         let made = post("/v1/syntheses", "{\"text\":\"Hello\"}")
         assert made.status == 201
         assert said(made).contains("\"sound_id\":\"snd_1\"")
@@ -47,7 +47,7 @@ test "synthesise and fetch the sound" {
 
 // Review Focus 5: a bad or large upload.
 test "bad requests are refused and the server goes on" {
-    provide { parley.Speech.Scripted(["x"]), Store.Memory } {
+    provide { parley.Speech.Scripted(["x"]), Store.Memory, std.Log.Null } {
         assert post("/v1/sounds", "not a wav").status == 415
         let huge: Vec<u8> = Vec.filled(limits().body_bytes + 1, 0)
         assert send("POST", "/v1/sounds", move huge).status == 413
@@ -73,7 +73,7 @@ test "bad requests are refused and the server goes on" {
 }
 
 test "the store keeps a hundred and drops the oldest" {
-    provide { Store.Memory } {
+    provide { Store.Memory, std.Log.Null } {
         for i in 0..101 { let _ = Store.put_sound(parley.Sound { samples: [0.0] }) }
         assert Store.sound("snd_1").is_none()
         assert Store.sound("snd_2").is_some() && Store.sound("snd_101").is_some()

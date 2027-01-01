@@ -7,6 +7,20 @@ pub shareable service Store {
     fn put_transcript(transcript: parley.Transcript) -> str
     fn transcript(id: str) -> Option<parley.Transcript>
     fn request_id() -> str
+    fn put_voice(sample: parley.Sound) -> str
+    fn voice(id: str) -> Option<parley.Sound>
+    /// How many listeners, replies and talks are open.
+    fn live() -> u64
+    // What is open is taken out while a request uses it, and kept again afterwards.
+    fn add_listener(listener: Listener) -> str
+    fn take_listener(id: str) -> Option<Listener>
+    fn keep_listener(id: str, listener: Listener)
+    fn add_reply(reply: Speaking) -> str
+    fn take_reply(id: str) -> Option<Speaking>
+    fn keep_reply(id: str, reply: Speaking)
+    fn add_talk(talk: parley.TalkState) -> str
+    fn take_talk(id: str) -> Option<parley.TalkState>
+    fn keep_talk(id: str, talk: parley.TalkState)
 }
 
 // How many of each are kept.
@@ -18,6 +32,14 @@ struct Held {
     sound_count: u64 = 0
     transcript_count: u64 = 0
     requests: u64 = 0
+    voices: Map<str, parley.Sound> = Map.new<str, parley.Sound>()
+    listeners: Map<str, Listener> = Map.new<str, Listener>()
+    replies: Map<str, Speaking> = Map.new<str, Speaking>()
+    talks: Map<str, parley.TalkState> = Map.new<str, parley.TalkState>()
+    listener_count: u64 = 0
+    reply_count: u64 = 0
+    talk_count: u64 = 0
+    open: u64 = 0
 }
 
 /// Holds them in memory. The oldest is dropped when there are more than a hundred.
@@ -48,6 +70,85 @@ pub layer Store.Memory: Store {
         held.with { mut h =>
             h.requests += 1
             "req_${h.requests}"
+        }
+    }
+    fn put_voice(sample: parley.Sound) -> str {
+        held.with { mut h =>
+            let id = "voc_${h.voices.len() + 1}"
+            h.voices.insert(id.clone(), sample.clone())
+            id
+        }
+    }
+    fn voice(id: str) -> Option<parley.Sound> { held.with { mut h => h.voices.get_cloned(id) } }
+    // What is out for a request still counts as open.
+    fn live() -> u64 { held.with { mut h => h.open } }
+    fn add_listener(listener: Listener) -> str {
+        held.with { mut h =>
+            h.open += 1
+            h.listener_count += 1
+            let id = "lst_${h.listener_count}"
+            h.listeners.insert(id.clone(), listener.clone())
+            id
+        }
+    }
+    // A thing that is closed after being taken no longer counts: `keep` gives it back.
+    fn take_listener(id: str) -> Option<Listener> {
+        held.with { mut h =>
+            let found = h.listeners.remove(id)
+            if found.is_some() { h.open -= 1 }
+            found
+        }
+    }
+    fn keep_listener(id: str, listener: Listener) {
+        held.with { mut h =>
+            h.open += 1
+            h.listeners.insert(id.clone(), listener.clone())
+        }
+    }
+    fn add_reply(reply: Speaking) -> str {
+        held.with { mut h =>
+            h.open += 1
+            h.reply_count += 1
+            let id = "rep_${h.reply_count}"
+            h.replies.insert(id.clone(), reply.clone())
+            id
+        }
+    }
+    // A thing that is closed after being taken no longer counts: `keep` gives it back.
+    fn take_reply(id: str) -> Option<Speaking> {
+        held.with { mut h =>
+            let found = h.replies.remove(id)
+            if found.is_some() { h.open -= 1 }
+            found
+        }
+    }
+    fn keep_reply(id: str, reply: Speaking) {
+        held.with { mut h =>
+            h.open += 1
+            h.replies.insert(id.clone(), reply.clone())
+        }
+    }
+    fn add_talk(talk: parley.TalkState) -> str {
+        held.with { mut h =>
+            h.open += 1
+            h.talk_count += 1
+            let id = "tlk_${h.talk_count}"
+            h.talks.insert(id.clone(), talk.clone())
+            id
+        }
+    }
+    // A thing that is closed after being taken no longer counts: `keep` gives it back.
+    fn take_talk(id: str) -> Option<parley.TalkState> {
+        held.with { mut h =>
+            let found = h.talks.remove(id)
+            if found.is_some() { h.open -= 1 }
+            found
+        }
+    }
+    fn keep_talk(id: str, talk: parley.TalkState) {
+        held.with { mut h =>
+            h.open += 1
+            h.talks.insert(id.clone(), talk.clone())
         }
     }
 }

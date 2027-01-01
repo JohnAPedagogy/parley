@@ -1,0 +1,344 @@
+namespace parley.server
+
+// Meaning, phonemes, voices, models, transcripts and conversations.
+
+@derive(std.Json)
+struct TextBody { text: str }
+
+@derive(std.Json)
+struct ClosestBody { text: str, options: Vec<str> }
+
+@derive(std.Json)
+struct NearnessBody { a: Vec<f64>, b: Vec<f64> }
+
+@derive(std.Json)
+struct PhonemesBody { text: str, language: Option<str> }
+
+@derive(std.Json)
+struct SymbolsBody { symbols: str, voice: Option<VoiceBody> }
+
+@derive(std.Json)
+struct VoiceSampleBody { sample_id: str, consent_id: str }
+
+@derive(std.Json)
+struct QuestionBody { question: str, terms: Option<Vec<str>> }
+
+@derive(std.Json)
+struct ChoiceBody { name: str, also: Option<Vec<str>> }
+
+@derive(std.Json)
+struct ChooseBody { question: str, choices: Vec<ChoiceBody> }
+
+@derive(std.Json)
+struct PhrasesBody { phrases: Vec<str> }
+
+@derive(std.Json)
+struct PhraseBody { phrase: str }
+
+@derive(std.Json)
+struct PairBody { a_id: str, b_id: str }
+
+@derive(std.Json)
+struct MannerBody { how: Option<HowBody>, voice: Option<VoiceBody>, give_up_ms: Option<u64> }
+
+@derive(std.Json)
+struct Meant { vector: Vec<f64> }
+
+@derive(std.Json)
+struct Nearest { at: u64, score: f64 }
+
+@derive(std.Json)
+struct Score { score: f64 }
+
+@derive(std.Json)
+struct Text { text: str }
+
+@derive(std.Json)
+struct Symbols { symbols: str }
+
+@derive(std.Json)
+struct Languages { languages: Vec<str> }
+
+@derive(std.Json)
+struct ModelInfo { name: str, part: str, language: str, here: bool }
+
+@derive(std.Json)
+struct Models { models: Vec<ModelInfo> }
+
+@derive(std.Json)
+struct VoiceMade { voice_id: str }
+
+@derive(std.Json)
+struct LineInfo { text: str, start_ms: u64, end_ms: u64, speaker: u32 }
+
+@derive(std.Json)
+struct TranscriptInfo { model: str, language: str, lines: Vec<LineInfo> }
+
+@derive(std.Json)
+struct DifferenceInfo { first: str, second: str, at_ms: u64 }
+
+@derive(std.Json)
+struct Differences { differences: Vec<DifferenceInfo> }
+
+@derive(std.Json)
+struct TalkMade { talk_id: str }
+
+@derive(std.Json)
+struct Yes { yes: bool }
+
+@derive(std.Json)
+struct Chosen { choice: str }
+
+@derive(std.Json)
+struct Index { index: Option<u64> }
+
+priv fn bad_body(wanted: str) -> Response needs { Store } { problem(400, "bad_request", "Send JSON with $wanted.") }
+
+priv fn widened(values: Vec<f32>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for x in values { out.push(std.f32.to_f64(x)) }
+    out
+}
+
+priv fn narrowed(values: Vec<f64>) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for x in values { out.push(std.f64.to_f32(x)) }
+    out
+}
+
+priv fn model_name(model: parley.Model) -> str {
+    match model {
+        .Auto => "auto"
+        .Parakeet => "parakeet"
+        .Nemotron => "nemotron"
+        .Moonshine => "moonshine"
+    }
+}
+
+priv fn line_info(line: parley.Line) -> LineInfo {
+    LineInfo { text: line.text.clone(), start_ms: (line.start * 1000.0 + 0.5).to_u64(), end_ms: (line.end * 1000.0 + 0.5).to_u64(), speaker: line.speaker }
+}
+
+priv fn meaning_routes(req: Request, action: str) -> Response needs { parley.Speech, Store } fails { parley.Failure } {
+    match action {
+        "meanings" => {
+            let body = try { std.json.decode_bytes<TextBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return bad_body("text") }
+            json(200, std.json.encode(Meant { vector: widened(parley.meaning(body.text)?) }))
+        }
+        "closest" => {
+            let body = try { std.json.decode_bytes<ClosestBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return bad_body("text and options") }
+            let found = parley.closest(body.text, body.options)?
+            json(200, std.json.encode(Nearest { at: found.at, score: found.score }))
+        }
+        "nearness" => {
+            let body = try { std.json.decode_bytes<NearnessBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return bad_body("a and b") }
+            if body.a.len() != body.b.len() { return problem(422, "invalid_value", "The two meanings have different sizes.") }
+            json(200, std.json.encode(Score { score: parley.nearness(narrowed(body.a), narrowed(body.b)) }))
+        }
+        "spelled-text" => {
+            let body = try { std.json.decode_bytes<TextBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return bad_body("text") }
+            json(200, std.json.encode(Text { text: parley.spell_out(body.text) }))
+        }
+        _ => {
+            let body = try { std.json.decode_bytes<PairBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return bad_body("a_id and b_id") }
+            let .Some(a) = Store.transcript(body.a_id) else { return unknown() }
+            let .Some(b) = Store.transcript(body.b_id) else { return unknown() }
+            let all: Vec<DifferenceInfo> = []
+            for d in parley.differences(a, b) { all.push(DifferenceInfo { first: d.first.clone(), second: d.second.clone(), at_ms: (d.at * 1000.0 + 0.5).to_u64() }) }
+            json(200, std.json.encode(Differences { differences: move all }))
+        }
+    }
+}
+
+priv fn phoneme_routes(req: Request, parts: Vec<str>) -> Response needs { parley.Speech, Store } fails { parley.Failure } {
+    if parts.len() == 3 {
+        let body = try { std.json.decode_bytes<PhonemesBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return bad_body("text") }
+        return json(200, std.json.encode(Symbols { symbols: parley.phonemes(body.text, body.language ?? "en")? }))
+    }
+    let body = try { std.json.decode_bytes<SymbolsBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return bad_body("symbols") }
+    let .Some(voice) = voice_of(body.voice) else { return unknown() }
+    made_sound(parley.Speech.synthesize(body.symbols, voice, true)?)
+}
+
+priv fn made_sound(sound: parley.Sound) -> Response needs { Store } {
+    let id = Store.put_sound(sound)
+    json(201, std.json.encode(SoundMade { sound_id: id.clone(), duration_ms: sound.samples.len() * 1000 / std.num.max(1u64, sound.rate.to_u64()) }), "/v1/sounds/$id")
+}
+
+priv fn copy_route(req: Request, limits: Limits) -> Response needs { parley.Speech, Store } fails { parley.Failure } {
+    let body = try { std.json.decode_bytes<VoiceSampleBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return bad_body("sample_id and consent_id") }
+    if !limits.consents.contains(body.consent_id) { return forbidden("There is no consent for copying this voice.") }
+    let .Some(sample) = Store.sound(body.sample_id) else { return unknown() }
+    let id = Store.put_voice(parley.Speech.copy_voice(sample)?)
+    json(201, std.json.encode(VoiceMade { voice_id: id.clone() }), "/v1/voices/$id")
+}
+
+priv fn model_routes(req: Request, parts: Vec<str>) -> Response needs { parley.Speech, Store } fails { parley.Failure } {
+    let language = "en"
+    for pair in req.query.split("&") { if pair.starts_with("language=") { language = pair[9..pair.len()].clone() } }
+    let all: Vec<ModelInfo> = []
+    for e in parley.Speech.models(language)? {
+        let part = match e.part {
+            .Listening => "listening"
+            .Voice => "voice"
+            .Meaning => "meaning"
+            .Speakers => "speakers"
+            .Phonemes => "phonemes"
+            .Spelling => "spelling"
+            .Turns => "turns"
+        }
+        all.push(ModelInfo { name: e.name.clone(), part: part.clone(), language: e.language.clone(), here: e.here })
+    }
+    if parts.len() == 3 { return json(200, std.json.encode(Models { models: move all })) }
+    for m in all {
+        if m.name == parts[3] { return json(200, std.json.encode(ModelInfo { name: m.name.clone(), part: m.part.clone(), language: m.language.clone(), here: m.here })) }
+    }
+    unknown()
+}
+
+priv fn transcript_routes(req: Request, parts: Vec<str>) -> Response needs { parley.Speech, Store } fails { parley.Failure } {
+    let .Some(transcript) = Store.transcript(parts[3]) else { return unknown() }
+    if parts.len() == 4 {
+        let lines: Vec<LineInfo> = []
+        for line in transcript.lines { lines.push(line_info(line)) }
+        return json(200, std.json.encode(TranscriptInfo { model: model_name(transcript.model), language: transcript.language.clone(), lines: move lines }))
+    }
+    let body = try { std.json.decode_bytes<QuestionBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return bad_body("question") }
+    json(200, std.json.encode(line_info(transcript.find(body.question)?)))
+}
+
+priv fn talks(req: Request, parts: Vec<str>, limits: Limits) -> Response needs { parley.Speech, Store, std.Log } {
+    if parts.len() == 3 {
+        if req.method != "POST" { return wrong_method() }
+        return open_talk(req, limits)
+    }
+    let id = parts[3].clone()
+    if parts.len() == 4 {
+        if req.method != "DELETE" { return wrong_method() }
+        if Store.take_talk(id) is .Some(state) { parley.Talk.close(parley.Talk.resume(move state)) }
+        return no_content()
+    }
+    if parts.len() != 5 { return missing() }
+    match parts[4] {
+        "say" | "listen" | "more" | "ask" | "spell" | "choose" | "confirm" | "listen-for" | "wait-for" => {}
+        _ => return missing()
+    }
+    if req.method != "POST" { return wrong_method() }
+    // A talk takes one turn at a time: it is out of the store while it is used.
+    let .Some(state) = Store.take_talk(id) else { return unknown() }
+    let talk = parley.Talk.resume(move state)
+    let response = try { on_talk(req, parts[4], mut talk)? } catch { failure => failed(failure) }
+    Store.keep_talk(id, parley.Talk.suspend(move talk))
+    response
+}
+
+priv fn open_talk(req: Request, limits: Limits) -> Response needs { parley.Speech, Store, std.Log } {
+    if !limits.devices { return forbidden("The server's microphone and loudspeaker may not be used.") }
+    let body = try { std.json.decode_bytes<MannerBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return bad_body("how and voice, if wanted") }
+    if Store.live() >= limits.max_live { return too_many() }
+    let hearing = match hearing_of(body.how) {
+        .Ok(h) => h.clone()
+        .Err(refusal) => return problem(422, "invalid_value", refusal, "how.model")
+    }
+    let .Some(voice) = voice_of(body.voice) else { return unknown() }
+    try {
+        let talk = parley.Talk.open(parley.Manner { hearing: hearing.clone(), voice: voice.clone(), give_up_ms: body.give_up_ms ?? 30000 })?
+        let id = Store.add_talk(parley.Talk.suspend(move talk))
+        json(201, std.json.encode(TalkMade { talk_id: id.clone() }), "/v1/talks/$id")
+    } catch { failure => failed(failure) }
+}
+
+priv fn choice_of(body: ChoiceBody) -> parley.Choice {
+    let also: Vec<str> = []
+    if body.also is .Some(given) {
+        for other in given { also.push(other.clone()) }
+    }
+    parley.Choice { name: body.name.clone(), also: move also }
+}
+
+priv fn on_talk(req: Request, action: str, mut talk: parley.Talk) -> Response needs { parley.Speech, Store, std.Log } fails { parley.Failure } {
+    match action {
+        "say" => {
+            let body = try { std.json.decode_bytes<TextBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return bad_body("text") }
+            talk.say(body.text)?
+            no_content()
+        }
+        "listen" => json(200, std.json.encode(Text { text: talk.listen()?.text.clone() }))
+        "more" => json(200, std.json.encode(Text { text: talk.more()?.text.clone() }))
+        "ask" | "spell" | "confirm" => {
+            let body = try { std.json.decode_bytes<QuestionBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return bad_body("question") }
+            if action == "confirm" { return json(200, std.json.encode(Yes { yes: talk.confirm(body.question)? })) }
+            let answer = if action == "spell" { talk.spell(body.question)? } else { talk.ask(body.question, body.terms ?? [])? }
+            json(200, std.json.encode(Text { text: answer.text.clone() }))
+        }
+        "choose" => {
+            let body = try { std.json.decode_bytes<ChooseBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return bad_body("question and choices") }
+            let choices: Vec<parley.Choice> = []
+            for c in body.choices { choices.push(choice_of(c)) }
+            json(200, std.json.encode(Chosen { choice: talk.choose(body.question, choices)? }))
+        }
+        "listen-for" => {
+            let body = try { std.json.decode_bytes<PhrasesBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return bad_body("phrases") }
+            json(200, std.json.encode(Index { index: talk.listen_for(body.phrases)? }))
+        }
+        _ => {
+            let body = try { std.json.decode_bytes<PhraseBody>(req.body.view_of())? } catch { std.json.Bad { .. } => return bad_body("phrase") }
+            talk.wait_for(body.phrase)?
+            no_content()
+        }
+    }
+}
+
+// The routes that came after the first ones.
+priv fn more_answer(req: Request, parts: Vec<str>, limits: Limits) -> Response needs { parley.Speech, Store, std.Log } {
+    let name = parts[2].clone()
+    let response = try {
+        match name {
+            "listeners" => listeners(req, parts, limits)
+            "replies" => replies(req, parts, limits)
+            "talks" => talks(req, parts, limits)
+            "meanings" | "closest" | "nearness" | "spelled-text" | "differences" => {
+                if parts.len() != 3 { missing() } else if req.method != "POST" { wrong_method() } else { meaning_routes(req, name)? }
+            }
+            "phonemes" => {
+                if parts.len() > 4 || (parts.len() == 4 && parts[3] != "speech") { missing() } else if req.method != "POST" { wrong_method() } else { phoneme_routes(req, parts)? }
+            }
+            "languages" => {
+                if parts.len() != 3 { missing() } else if req.method != "GET" { wrong_method() } else { json(200, std.json.encode(Languages { languages: parley.languages()? })) }
+            }
+            "models" => {
+                if parts.len() > 4 { missing() } else if req.method != "GET" { wrong_method() } else { model_routes(req, parts)? }
+            }
+            "transcripts" => {
+                if parts.len() == 4 && req.method == "GET" { transcript_routes(req, parts)? } else if parts.len() == 5 && parts[4] == "find" && req.method == "POST" { transcript_routes(req, parts)? } else { missing() }
+            }
+            "voices" => {
+                if parts.len() != 3 { missing() } else { copy_route(req, limits)? }
+            }
+            _ => missing()
+        }
+    } catch { failure => failed(failure) }
+    response
+}
+
+/// Every method and path that the server answers.
+pub fn registered() -> Vec<str> {
+    let all: Vec<str> = []
+    for route in [
+        "POST /v1/sounds", "GET /v1/sounds/{id}/wav", "POST /v1/transcriptions", "GET /v1/transcripts/{id}",
+        "GET /v1/transcripts/{id}/text", "GET /v1/transcripts/{id}/srt", "POST /v1/transcripts/{id}/find", "POST /v1/differences",
+        "POST /v1/listeners", "POST /v1/listeners/{id}/chunks", "GET /v1/listeners/{id}/events", "PUT /v1/listeners/{id}/terms",
+        "PUT /v1/listeners/{id}/spelling", "PUT /v1/listeners/{id}/mute", "POST /v1/listeners/{id}/finish", "DELETE /v1/listeners/{id}",
+        "GET /v1/voices", "POST /v1/voices", "POST /v1/syntheses", "POST /v1/phonemes", "POST /v1/phonemes/speech",
+        "POST /v1/replies", "POST /v1/replies/{id}/pieces", "POST /v1/replies/{id}/flush", "GET /v1/replies/{id}",
+        "GET /v1/replies/{id}/sounds", "POST /v1/replies/{id}/finish", "DELETE /v1/replies/{id}",
+        "GET /v1/languages", "GET /v1/models", "GET /v1/models/{id}",
+        "POST /v1/meanings", "POST /v1/nearness", "POST /v1/closest", "POST /v1/spelled-text",
+        "POST /v1/talks", "DELETE /v1/talks/{id}", "POST /v1/talks/{id}/say", "POST /v1/talks/{id}/listen", "POST /v1/talks/{id}/more",
+        "POST /v1/talks/{id}/ask", "POST /v1/talks/{id}/spell", "POST /v1/talks/{id}/choose", "POST /v1/talks/{id}/confirm",
+        "POST /v1/talks/{id}/listen-for", "POST /v1/talks/{id}/wait-for",
+    ] {
+        all.push(route.clone())
+    }
+    all
+}

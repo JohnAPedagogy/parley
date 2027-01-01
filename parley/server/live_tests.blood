@@ -1,0 +1,142 @@
+namespace parley.server
+
+priv fn ask(method: str, path: str, json: str, query: str = "") -> Response needs { parley.Speech, Store, std.Log } {
+    answer(Request { method: method.clone(), path: path.clone(), query: query.clone(), token: "secret", body: std.bytes.of_str(json) }, Limits { token: "secret", devices: true, consents: ["yes-ada"], max_live: 3 })
+}
+
+priv fn text(r: Response) -> str { std.text.from_utf8_slice(r.body.view_of()) catch { std.Malformed { .. } => "" } }
+
+priv fn wav() -> Vec<u8> { parley.Sound.wav(parley.Sound { samples: Vec.filled(16000, 0.0) }) }
+
+priv fn put_wav() -> str needs { parley.Speech, Store, std.Log } {
+    text(answer(Request { method: "POST", path: "/v1/sounds", query: "", token: "secret", body: wav() }, Limits { token: "secret" }))
+}
+
+test "chunks are taken in order, once" {
+    provide { parley.Speech.Scripted(["one", "two"]), Store.Memory, std.Log.Null } {
+        let _ = put_wav()
+        let made = ask("POST", "/v1/listeners", "{\"source\":\"stream\"}")
+        assert made.status == 201 && made.location == "/v1/listeners/lst_1"
+        let chunk = "{\"seq\":0,\"sound_id\":\"snd_1\"}"
+        assert ask("POST", "/v1/listeners/lst_1/chunks", chunk).status == 204
+        // The same chunk again is accepted, and a gap or a changed repeat is not.
+        assert ask("POST", "/v1/listeners/lst_1/chunks", chunk).status == 204
+        let gap = ask("POST", "/v1/listeners/lst_1/chunks", "{\"seq\":2,\"sound_id\":\"snd_1\"}")
+        assert gap.status == 409 && text(gap).contains("\"expected_seq\":1")
+        assert ask("POST", "/v1/listeners/lst_1/chunks", "{\"seq\":0,\"sound_id\":\"snd_7\"}").status == 409
+        assert ask("PUT", "/v1/listeners/lst_1/terms", "{\"terms\":[\"Ceph\"]}").status == 204
+        assert ask("PUT", "/v1/listeners/lst_1/spelling", "{\"on\":true}").status == 204
+        assert ask("PUT", "/v1/listeners/lst_1/mute", "{\"on\":false}").status == 204
+        let first = text(ask("GET", "/v1/listeners/lst_1/events", "", "after=0"))
+        assert first.contains("\"cursor\":1") && first.contains("\"one\"")
+        // What was seen is given again without listening again.
+        assert text(ask("GET", "/v1/listeners/lst_1/events", "", "after=0")).contains("\"one\"")
+        assert !text(ask("GET", "/v1/listeners/lst_1/events", "", "after=1")).contains("\"one\"")
+        assert ask("POST", "/v1/listeners/lst_1/finish", "{}").status == 204
+        assert ask("POST", "/v1/listeners/lst_1/chunks", "{\"seq\":1,\"sound_id\":\"snd_1\"}").status == 409
+        assert ask("DELETE", "/v1/listeners/lst_1", "").status == 204
+        assert ask("DELETE", "/v1/listeners/lst_1", "").status == 204
+        assert ask("GET", "/v1/listeners/lst_1/events", "").status == 404
+    }
+}
+
+test "no more listeners and replies than the limit are open at once" {
+    provide { parley.Speech.Scripted([]), Store.Memory, std.Log.Null } {
+        for i in 0..3 { assert ask("POST", "/v1/listeners", "{\"source\":\"stream\"}").status == 201 }
+        assert ask("POST", "/v1/listeners", "{\"source\":\"stream\"}").status == 429
+        assert ask("DELETE", "/v1/listeners/lst_2", "").status == 204
+        assert ask("POST", "/v1/replies", "{}").status == 201
+    }
+}
+
+test "a reply takes pieces in order, and ends" {
+    provide { parley.Speech.Scripted([]), Store.Memory, std.Log.Null } {
+        let quiet = Request { method: "POST", path: "/v1/replies", query: "", token: "secret", body: std.bytes.of_str("{\"play\":true}") }
+        assert answer(quiet, Limits { token: "secret" }).status == 403
+        assert ask("POST", "/v1/replies", "{}").status == 201
+        assert ask("POST", "/v1/replies/rep_1/pieces", "{\"seq\":0,\"piece\":\"Hel\"}").status == 204
+        assert ask("POST", "/v1/replies/rep_1/pieces", "{\"seq\":0,\"piece\":\"Hel\"}").status == 204
+        assert ask("POST", "/v1/replies/rep_1/pieces", "{\"seq\":0,\"piece\":\"Help\"}").status == 409
+        assert ask("POST", "/v1/replies/rep_1/flush", "{}").status == 204
+        assert text(ask("GET", "/v1/replies/rep_1", "")).contains("\"done\":false")
+        assert ask("POST", "/v1/replies/rep_1/finish", "{}").status == 204
+        assert text(ask("GET", "/v1/replies/rep_1", "")).contains("\"done\":true")
+        assert text(ask("GET", "/v1/replies/rep_1/sounds", "", "after=0")).contains("\"sounds\":[]")
+        assert ask("DELETE", "/v1/replies/rep_1", "").status == 204
+        assert ask("DELETE", "/v1/replies/rep_1", "").status == 204
+    }
+}
+
+test "meaning, spelling, phonemes and the lists" {
+    provide { parley.Speech.Scripted([]), Store.Memory, std.Log.Null } {
+        assert text(ask("POST", "/v1/meanings", "{\"text\":\"a\"}")).starts_with("{\"vector\":[")
+        assert text(ask("POST", "/v1/closest", "{\"text\":\"red wine\",\"options\":[\"blue sky\",\"red wine\"]}")).starts_with("{\"at\":1,")
+        assert ask("POST", "/v1/closest", "{\"text\":\"x\",\"options\":[]}").status == 422
+        assert text(ask("POST", "/v1/nearness", "{\"a\":[1.0,0.0],\"b\":[1.0,0.0]}")) == "{\"score\":1.0}"
+        assert ask("POST", "/v1/nearness", "{\"a\":[1.0],\"b\":[1.0,0.0]}").status == 422
+        assert text(ask("POST", "/v1/spelled-text", "{\"text\":\"ab1\"}")) == "{\"text\":\"a b 1\"}"
+        assert text(ask("POST", "/v1/phonemes", "{\"text\":\"hi\"}")) == "{\"symbols\":\"hi\"}"
+        assert ask("POST", "/v1/phonemes/speech", "{\"symbols\":\"hi\"}").status == 201
+        assert text(ask("GET", "/v1/languages", "")).contains("\"en\"")
+        assert ask("GET", "/v1/models", "", "language=en").status == 200
+        assert ask("GET", "/v1/models/nothing", "", "language=en").status == 404
+    }
+}
+
+test "a voice is copied only with a consent that the operator gave" {
+    provide { parley.Speech.Scripted([]), Store.Memory, std.Log.Null } {
+        let _ = put_wav()
+        assert ask("POST", "/v1/voices", "{\"sample_id\":\"snd_1\",\"consent_id\":\"made-up\"}").status == 403
+        assert text(ask("POST", "/v1/voices", "{\"sample_id\":\"snd_1\",\"consent_id\":\"yes-ada\"}")) == "{\"voice_id\":\"voc_1\"}"
+        assert ask("POST", "/v1/syntheses", "{\"text\":\"Hi\",\"voice\":{\"id\":\"voc_1\"}}").status == 201
+        assert ask("POST", "/v1/syntheses", "{\"text\":\"Hi\",\"voice\":{\"id\":\"voc_9\"}}").status == 404
+    }
+}
+
+test "a transcript is searched and compared" {
+    provide { parley.Speech.Scripted(["the shepherd", "the sheep"]), Store.Memory, std.Log.Null } {
+        let _ = put_wav()
+        assert ask("POST", "/v1/transcriptions", "{\"sound_id\":\"snd_1\"}").status == 201
+        assert ask("POST", "/v1/transcriptions", "{\"sound_id\":\"snd_1\"}").status == 201
+        assert text(ask("GET", "/v1/transcripts/tr_1", "")).contains("the shepherd")
+        assert text(ask("POST", "/v1/transcripts/tr_1/find", "{\"question\":\"sheep\"}")).contains("the sheep")
+        assert text(ask("POST", "/v1/differences", "{\"a_id\":\"tr_1\",\"b_id\":\"tr_2\"}")) == "{\"differences\":[]}"
+    }
+}
+
+test "a conversation is held over several requests" {
+    provide { parley.Speech.Scripted(["Alice", "yes", "a large one"]), Store.Memory, std.Log.Null } {
+        assert ask("POST", "/v1/talks", "{}").status == 201
+        assert text(ask("POST", "/v1/talks/tlk_1/ask", "{\"question\":\"Name?\"}")) == "{\"text\":\"Alice\"}"
+        assert text(ask("POST", "/v1/talks/tlk_1/confirm", "{\"question\":\"Sure?\"}")) == "{\"yes\":true}"
+        assert text(ask("POST", "/v1/talks/tlk_1/choose", "{\"question\":\"Size?\",\"choices\":[{\"name\":\"small\"},{\"name\":\"large\"}]}")) == "{\"choice\":\"large\"}"
+        assert ask("POST", "/v1/talks/tlk_1/say", "{\"text\":\"Bye\"}").status == 204
+        assert ask("POST", "/v1/talks/tlk_1/dance", "{}").status == 404
+        assert ask("DELETE", "/v1/talks/tlk_1", "").status == 204
+        assert ask("POST", "/v1/talks/tlk_1/listen", "{}").status == 404
+    }
+}
+
+test "the server's microphone is used only where the operator allows it" {
+    provide { parley.Speech.Scripted([]), Store.Memory, std.Log.Null } {
+        let shut = answer(Request { method: "POST", path: "/v1/talks", query: "", token: "secret", body: std.bytes.of_str("{}") }, Limits { token: "secret" })
+        assert shut.status == 403
+        assert ask("POST", "/v1/listeners", "{\"source\":\"microphone\"}").status == 201
+    }
+}
+
+// The release gate: every route is registered once, and is answered.
+test "every registered route is there, once, and needs the token" {
+    provide { parley.Speech.Scripted([]), Store.Memory, std.Log.Null } {
+        let all = registered()
+        let seen = Set.new<str>()
+        for route in all {
+            assert seen.insert(route.clone())
+            let parts = route.split(" ")
+            let path = parts[1].replace("{id}", "x_1")
+            let got = ask(parts[0], path, "{}")
+            assert got.status != 405 && !text(got).contains("There is nothing here.")
+            assert answer(Request { method: parts[0].clone(), path: path.clone(), query: "", token: "", body: [] }, Limits { token: "secret" }).status == 401
+        }
+    }
+}
