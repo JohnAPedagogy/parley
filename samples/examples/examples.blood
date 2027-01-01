@@ -1,0 +1,245 @@
+namespace examples
+
+// The examples of section 5 of the design. Each returns the text that the design writes to the screen, so that it can
+// be tested. The two that never end with a real microphone take the number of finished lines to stop after.
+
+/// 4.1 Subtitles for a folder of recordings.
+pub fn subtitles(folder: str) needs { parley.Speech, std.sys.Fs } fails { parley.Failure, std.sys.IoError } {
+    for file in std.sys.Fs.list(folder)? {
+        if !file.name.ends_with(".wav") { continue }
+        let path = "$folder/${file.name}"
+        let transcript = parley.transcribe(parley.Sound.read(path)?)?
+        std.sys.write_text(path.replace(".wav", ".srt"), transcript.to_srt())?
+    }
+}
+
+/// 4.2 Transcript of a long lecture.
+pub fn lecture(path: str) -> str needs { parley.Speech, std.sys.Fs } fails { parley.Failure, std.sys.IoError } {
+    parley.transcribe(parley.Sound.read(path)?)?.text()
+}
+
+/// 4.3 Get product names right.
+pub fn product_names(path: str) -> str needs { parley.Speech, std.sys.Fs } fails { parley.Failure, std.sys.IoError } {
+    let call = parley.Sound.read(path)?
+    let before = parley.transcribe(call)?
+    let after = parley.transcribe(call, parley.Hearing { terms: ["Kubernetes", "Ceph"] })?
+    "before: ${before.text()}\nafter:  ${after.text()}\n"
+}
+
+/// 4.3 Train Parakeet on your own recordings, and convert the result. `nemo` starts a Python with NeMo.
+pub fn train_parakeet(nemo: Vec<str>) needs { std.sys.Process } fails { parley.python.Error } {
+    let python = parley.python.open(nemo.clone())?
+    defer parley.python.Session.close(move python)
+    let job = parley.train.Job { recordings: "train.json", check: "dev.json", output: "out" }
+    parley.train.parakeet(mut python, job, "nemo-speech", "parakeet-tdt-0.6b-v3.nemo")?
+    parley.train.convert(mut python, "nemo-speech.cpp", "out/best.nemo", "my-parakeet.gguf")?
+}
+
+priv fn lines_of(name: str, ears: parley.Ears) -> str needs { parley.Speech } fails { parley.Failure } {
+    let out = ""
+    loop () {
+        match ears.hear()? {
+            .Finished { line } => out.push("$name: ${line.text}\n")
+            .Ended => break
+            _ => {}
+        }
+        continue()
+    }
+    out
+}
+
+/// 4.4 Captions for two streams.
+pub fn many_streams(rooms: Vec<str>) -> str needs { parley.Speech, std.sys.Fs } fails { parley.Failure, std.sys.IoError } {
+    let first = parley.Sound.read("${rooms[0]}.wav")?
+    let second = parley.Sound.read("${rooms[1]}.wav")?
+    let one = parley.Ears.stream()?
+    defer parley.Ears.close(move one)
+    let two = parley.Ears.stream()?
+    defer parley.Ears.close(move two)
+    one.feed(first)?
+    two.feed(second)?
+    one.finish()?
+    two.finish()?
+    let out = lines_of(rooms[0], one)?
+    let rest = lines_of(rooms[1], two)?
+    out.push(rest)
+    out
+}
+
+/// 4.5 Meeting notes with speakers.
+pub fn meeting_notes(path: str) -> str needs { parley.Speech, std.sys.Fs } fails { parley.Failure, std.sys.IoError } {
+    let how = parley.Hearing { speakers: true, model: .Moonshine, terms: ["Parakeet", "Moonshine"] }
+    let out = ""
+    for line in parley.transcribe(parley.Sound.read(path)?, how)?.lines {
+        out.push("[${line.start}s] Speaker ${line.speaker}: ${line.text}\n")
+    }
+    out
+}
+
+/// 4.6 Live captions from a microphone.
+pub fn live_captions(stop_after: u64) -> str needs { parley.Speech } fails { parley.Failure } {
+    let ears = parley.Ears.microphone(parley.Hearing { about: "Agenda: move the Ceph cluster to Kubernetes" })?
+    defer parley.Ears.close(move ears)
+    let out = ""
+    let finished: u64 = 0
+    while finished < stop_after {
+        match ears.hear()? {
+            .Draft { line } => out.push("${line.text}\r")
+            .Finished { line } => {
+                out.push("${line.text}\n")
+                finished += 1
+            }
+            .Ended => break
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 4.7 Spoken booking assistant.
+pub fn booking() -> str needs { parley.Speech, std.Log } fails { parley.Failure } {
+    let talk = parley.Talk.open()?
+    defer parley.Talk.close(move talk)
+    talk.wait_for("book a table")?
+    let name = talk.ask("What name is the booking under?")?.text.clone()
+    let size = talk.choose("Is that a small or a large table?", [
+        parley.Choice { name: "small", also: ["two people"] },
+        parley.Choice { name: "large", also: ["six people"] },
+    ])?
+    if talk.confirm("I heard: $name. A $size table. Is that right?")? {
+        talk.say("Your table is booked.")?
+        return "booked"
+    }
+    talk.say("All right, nothing was booked.")?
+    "not booked"
+}
+
+/// 4.8 Read a reply aloud while it is being written.
+pub fn read_reply(pieces: Vec<str>) needs { parley.Speech } fails { parley.Failure } {
+    let reply = parley.Reply.open()?
+    defer parley.Reply.close(move reply)
+    for piece in pieces { reply.push(piece)? }
+    reply.finish()?
+}
+
+/// 4.8 Correct a name that is said wrongly: look at its phonemes, edit them and speak them.
+pub fn corrected_name(name: str) -> str needs { parley.Speech } fails { parley.Failure } {
+    let symbols = parley.phonemes(name)?
+    parley.say_phonemes(symbols)?
+    symbols
+}
+
+/// 4.9 Announcements in your own voice. Only copy a voice with its owner's permission.
+pub fn own_voice(announcement: str) needs { parley.Speech } fails { parley.Failure } {
+    parley.say("Please speak for about five seconds.")?
+    let mine = parley.copy_voice(parley.record(5.0)?)?
+    parley.say(announcement, mine)?
+}
+
+/// 4.10 Train for the words of one field. `trainer` starts a Python with Moonshine's package and training parts.
+pub fn train_moonshine(trainer: Vec<str>) needs { std.sys.Process } fails { parley.python.Error } {
+    let python = parley.python.open(trainer.clone())?
+    defer parley.python.Session.close(move python)
+    parley.train.moonshine(mut python, parley.train.Job { recordings: "train.jsonl", check: "test.jsonl", output: "out" })?
+}
+
+/// 5.1 Fast captions, then a careful transcript of each line.
+pub fn fast_then_careful(stop_after: u64) -> str needs { parley.Speech } fails { parley.Failure } {
+    let ears = parley.Ears.microphone()?
+    defer parley.Ears.close(move ears)
+    let out = ""
+    let finished: u64 = 0
+    while finished < stop_after {
+        match ears.hear()? {
+            .Draft { line } => out.push("${line.text}\r")
+            .Finished { line } => {
+                let careful = parley.transcribe(line.sound)?
+                out.push("[${line.start}s] ${careful.text()}\n")
+                finished += 1
+            }
+            .Ended => break
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 5.2 Transcript that says who spoke.
+pub fn who_spoke(path: str) -> str needs { parley.Speech, std.sys.Fs } fails { parley.Failure, std.sys.IoError } {
+    let out = ""
+    for line in parley.transcribe(parley.Sound.read(path)?, parley.Hearing { speakers: true })?.lines {
+        out.push("Speaker ${line.speaker}: ${line.text}\n")
+    }
+    out
+}
+
+/// 5.3 Ask a recording a question, and hear the answer.
+pub fn ask_recording(path: str, question: str) -> str needs { parley.Speech, std.sys.Fs } fails { parley.Failure, std.sys.IoError } {
+    let transcript = parley.transcribe(parley.Sound.read(path)?)?
+    let best = transcript.find(question)?
+    parley.say(best.text)?
+    "${best.start}s: ${best.text}\n"
+}
+
+/// 5.4 Spoken form with a careful record.
+pub fn spoken_form() -> str needs { parley.Speech, std.Log } fails { parley.Failure } {
+    let talk = parley.Talk.open()?
+    defer parley.Talk.close(move talk)
+    talk.wait_for("start the form")?
+    let answers: Vec<parley.Answer> = []
+    for question in ["What is your name?", "What can we help you with?"] {
+        answers.push(talk.ask(question)?)
+    }
+    talk.say("Thank you. That is everything.")?
+    let out = ""
+    for answer in answers {
+        out.push("${parley.transcribe(answer.sound)?.text()}\n")
+    }
+    out
+}
+
+/// 5.5 Two opinions on every recording.
+pub fn two_opinions(path: str) -> str needs { parley.Speech, std.sys.Fs } fails { parley.Failure, std.sys.IoError } {
+    let call = parley.Sound.read(path)?
+    let first = parley.transcribe(call, parley.Hearing { model: .Parakeet })?
+    let second = parley.transcribe(call, parley.Hearing { model: .Moonshine })?
+    let out = ""
+    for d in parley.differences(first, second) {
+        out.push("check ${d.at}s: Parakeet '${d.first}', Moonshine '${d.second}'\n")
+    }
+    out
+}
+
+priv fn model_word(model: parley.Model) -> str {
+    match model {
+        .Auto => "Auto"
+        .Parakeet => "Parakeet"
+        .Nemotron => "Nemotron"
+        .Moonshine => "Moonshine"
+    }
+}
+
+/// 5.6 One program, more languages.
+pub fn languages_heard(languages: Vec<str>) -> str needs { parley.Speech, std.sys.Fs } fails { parley.Failure, std.sys.IoError } {
+    let out = ""
+    for language in languages {
+        let sound = parley.Sound.read("$language.wav")?
+        let transcript = parley.transcribe(sound, parley.Hearing { language: language.clone() })?
+        out.push("$language, ${model_word(transcript.model)}: ${transcript.text()}\n")
+    }
+    out
+}
+
+/// 5.7 Test key words without recording anyone.
+pub fn key_words(words: Vec<str>) -> str needs { parley.Speech } fails { parley.Failure } {
+    let plain: u64 = 0
+    let helped: u64 = 0
+    for word in words {
+        let sound = parley.synthesize("Please open the $word page and check the settings.")?
+        let without = parley.transcribe(sound, parley.Hearing { model: .Nemotron })?
+        let with_terms = parley.transcribe(sound, parley.Hearing { model: .Nemotron, terms: words.clone() })?
+        if without.text().contains(word) { plain += 1 }
+        if with_terms.text().contains(word) { helped += 1 }
+    }
+    "found $plain of ${words.len()} without key terms, $helped with them\n"
+}

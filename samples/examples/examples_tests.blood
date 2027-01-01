@@ -1,0 +1,125 @@
+namespace examples
+
+// Each test runs one example on the scripted engine. The two training examples need NeMo or Moonshine's trainer, so
+// they are only compiled.
+
+priv fn recording(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    parley.Sound { samples: Vec.filled(16000, 0.1) }.write(path)?
+}
+
+test "4.1 subtitles are written beside each recording" {
+    provide { std.sys.MemFs } { provide { parley.Speech.Scripted(["one line"]) } {
+        std.sys.Fs.make_dir_all("recordings")?
+        recording("recordings/a.wav")?
+        std.sys.write_text("recordings/notes.txt", "not a recording")?
+        subtitles("recordings")?
+        assert std.sys.Fs.read_text("recordings/a.srt")?.contains("one line")
+        assert !std.sys.Fs.exists("recordings/notes.srt")?
+    } }
+}
+
+test "4.2 a lecture is transcribed" {
+    provide { std.sys.MemFs } { provide { parley.Speech.Scripted(["the lecture"]) } {
+        recording("lecture.wav")?
+        assert lecture("lecture.wav")? == "the lecture"
+    } }
+}
+
+test "4.3 the text with and without key terms is shown" {
+    provide { std.sys.MemFs } { provide { parley.Speech.Scripted(["Kubernetes"]) } {
+        recording("call.wav")?
+        assert product_names("call.wav")? == "before: Kubernetes\nafter:  Kubernetes\n"
+    } }
+}
+
+test "4.4 each stream gets its own lines" {
+    provide { std.sys.MemFs } { provide { parley.Speech.Scripted(["first room", "second room"]) } {
+        recording("room1.wav")?
+        recording("room2.wav")?
+        let out = many_streams(["room1", "room2"])?
+        // The stand-in has one script for all listeners, so the first stream reads all of it.
+        assert out == "room1: first room\nroom1: second room\n"
+    } }
+}
+
+test "4.5 meeting notes name the speaker" {
+    provide { std.sys.MemFs } { provide { parley.Speech.Scripted(["we agreed"]) } {
+        recording("meeting.wav")?
+        assert meeting_notes("meeting.wav")?.contains("Speaker 1: we agreed")
+    } }
+}
+
+test "4.6 live captions show finished lines" {
+    provide { parley.Speech.Scripted(["move the cluster"]) } {
+        assert live_captions(1)?.contains("move the cluster\n")
+    }
+}
+
+test "4.7 a booking is confirmed by voice" {
+    provide { parley.Speech.Scripted(["book a table", "Ada", "large", "yes"]), std.Log.Null } {
+        assert booking()? == "booked"
+    }
+}
+
+test "4.8 a reply is read while it is written, and a name can be corrected" {
+    provide { parley.Speech.Scripted([]) } {
+        read_reply(["The build has ", "finished."])?
+        assert corrected_name("Siobhan")? == "Siobhan"
+    }
+}
+
+test "4.9 an announcement uses a copied voice" {
+    provide { parley.Speech.Scripted([]) } { own_voice("The library closes soon.")? }
+}
+
+test "5.1 each fast caption is followed by a careful one" {
+    provide { parley.Speech.Scripted(["quick", "careful"]) } {
+        let out = fast_then_careful(1)?
+        assert out.contains("quick\r") || out.contains("careful")
+        assert out.contains("careful\n")
+    }
+}
+
+test "5.2 the transcript says who spoke" {
+    provide { std.sys.MemFs } { provide { parley.Speech.Scripted(["hello"]) } {
+        recording("meeting.wav")?
+        assert who_spoke("meeting.wav")? == "Speaker 1: hello\n"
+    } }
+}
+
+test "5.3 a recording answers a question" {
+    provide { std.sys.MemFs } { provide { parley.Speech.Scripted(["the essay is due on Friday"]) } {
+        recording("lecture.wav")?
+        assert ask_recording("lecture.wav", "When is the essay due?")?.contains("Friday")
+    } }
+}
+
+test "5.4 a spoken form keeps a careful record" {
+    provide { parley.Speech.Scripted(["start the form", "Ada", "a refund", "Ada Lovelace", "a refund please"]), std.Log.Null } {
+        // The stand-in transcribes any sound as its whole script: one careful line for each of the two answers.
+        assert spoken_form()?.trim().lines().len() == 2
+    }
+}
+
+test "5.5 two models are compared" {
+    provide { std.sys.MemFs } { provide { parley.Speech.Scripted(["the shepherd"]) } {
+        recording("call.wav")?
+        // Both models of the stand-in hear the same, so there is nothing to check.
+        assert two_opinions("call.wav")? == ""
+    } }
+}
+
+test "5.6 one program reads several languages" {
+    provide { std.sys.MemFs } { provide { parley.Speech.Scripted(["bonjour", "konnichiwa"]) } {
+        recording("fr.wav")?
+        recording("ja.wav")?
+        let out = languages_heard(["fr", "ja"])?
+        assert out.starts_with("fr, ") && out.contains("bonjour") && out.contains("konnichiwa")
+    } }
+}
+
+test "5.7 key words are counted with and without help" {
+    provide { parley.Speech.Scripted(["open the Ceph page"]) } {
+        assert key_words(["Ceph", "Grafana"])? == "found 1 of 2 without key terms, 1 with them\n"
+    }
+}

@@ -1,10 +1,11 @@
 namespace parley
 
 /// For tests. Transcribing returns these lines, one for each second, whatever the sound is. A listener hears them
-/// one at a time, and then only silence.
+/// one at a time, and then only silence, or the end once the listener has been told that no more sound comes.
 pub layer Speech.Scripted(move script: Vec<str>): Speech {
-    // How often the listeners have been asked, how often since the last line, and how many lines were given.
-    let heard: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new([0u64, 0u64, 0u64])
+    // How often the listeners have been asked, how often since the last line, how many lines were given, and whether
+    // the sound is over.
+    let heard: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new([0u64, 0u64, 0u64, 0u64])
     fn transcribe(sound: Sound, how: Hearing) -> Transcript {
         let lines: Vec<Line> = []
         for i in 0..script.len() {
@@ -29,11 +30,16 @@ pub layer Speech.Scripted(move script: Vec<str>): Speech {
     fn meaning(text: str) -> Vec<f32> { word_counts(text) }
     fn turn_finished(sound: Sound) -> f64 { 1.0 }
     fn echo_cancelled() -> bool { true }
-    fn ears_open(how: Hearing, microphone: bool) -> u32 { 1 }
+    fn ears_open(how: Hearing, microphone: bool) -> u32 {
+        heard.with { mut h => h[3] = 0 }
+        1
+    }
     fn ears_feed(ears: u32, sound: Sound) {}
     // A line is "said" at the third look after the one before it, and each look before that hears a second of
     // silence. So a program that only glances for late words does not use up the script.
     fn ears_hear(ears: u32) -> Heard {
+        let over = heard.with { mut h => h[3] == 1 && h[2] >= script.len() }
+        if over { return Heard.Ended }
         let (at, line) = heard.with { mut h =>
             h[0] += 1
             h[1] += 1
@@ -49,7 +55,7 @@ pub layer Speech.Scripted(move script: Vec<str>): Speech {
     fn ears_spelling(ears: u32, on: bool) {}
     fn ears_terms(ears: u32, terms: Vec<str>, about: str) {}
     fn ears_mute(ears: u32, on: bool) {}
-    fn ears_finish(ears: u32) {}
+    fn ears_finish(ears: u32) { heard.with { mut h => h[3] = 1 } }
     fn ears_close(ears: u32) {}
     fn reply_open(voice: Voice, play: bool) -> u32 { 1 }
     fn reply_push(reply: u32, piece: str) {}

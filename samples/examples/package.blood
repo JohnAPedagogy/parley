@@ -1,0 +1,14 @@
+/// The examples of section 5 of the design, one function each.
+Package {
+    name: "examples"
+    caps: [.Fs, .Env, .Clock, .Process]
+    test_caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Random, .Net, .Scheduler]
+    deps: [
+        Dep { name: "parley", allow_ffi: true, caps: [.Fs, .Env, .Clock] },
+        Dep { name: "parley.moonshine", allow_ffi: true, caps: [.Env] },
+        Dep { name: "parley.native", allow_ffi: true, caps: [.Env] },
+        Dep { name: "parley.nemo", allow_ffi: true, caps: [.Env] },
+        Dep { name: "parley.python", caps: [.Process] },
+        Dep { name: "parley.train", caps: [.Process] },
+    ]
+}

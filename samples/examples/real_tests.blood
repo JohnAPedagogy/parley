@@ -1,0 +1,44 @@
+namespace examples
+
+// The examples that need no microphone, on the real engines. Speech is made by the library's own voice, and what an
+// example says aloud goes to a file. PARLEY_MODELS names the models folder.
+
+@tag("models") @timeout(ms: 1800000)
+test "the examples that need no microphone run on the real engines" {
+    provide { std.sys.Host } { provide { parley.Sys } {
+        let folder = std.r#test.TempDir.with_prefix("parley-examples")?
+        defer std.r#test.TempDir.close(move folder)?
+        let recordings = "${folder.path()}/recordings"
+        std.sys.Fs.make_dir_all(recordings)?
+        let spoken = "${folder.path()}/spoken.wav"
+        let silent = "${folder.path()}/silent.wav"
+        parley.Sound { samples: Vec.filled(16000, 0.0) }.write(silent)?
+        let setup = parley.Setup { models: std.sys.Env.var("PARLEY_MODELS") ?? "models" }
+        provide { std.Log.Null } { provide { parley.Device.Files(silent.clone(), spoken.clone()) } { provide { parley.Speech.Live(move setup) } {
+            let call = "$recordings/call.wav"
+            parley.synthesize("The essay is due on Friday. Please open the Kubernetes page.")?.write(call)?
+            subtitles(recordings)?
+            let srt = std.sys.Fs.read_text("$recordings/call.srt")?
+            std.sys.Stdio.eprintln("4.1 $srt")
+            assert std.text.ascii_lower_str(srt).contains("friday")
+            let text = lecture(call)?
+            std.sys.Stdio.eprintln("4.2 $text")
+            assert std.text.ascii_lower_str(text).contains("friday")
+            std.sys.Stdio.eprintln("4.3 ${product_names(call)?}")
+            read_reply(["The build has ", "finished. ", "Two tests ", "failed."])?
+            std.sys.Stdio.eprintln("4.8 ${corrected_name("Siobhan")?}")
+            let meeting = parley.Sound.read(call)?
+            match try parley.transcribe(meeting, parley.Hearing { speakers: true }) {
+                .Ok(t) => std.sys.Stdio.eprintln("5.2 Speaker ${t.lines[0].speaker}: ${t.text()}")
+                .Err(e) => std.sys.Stdio.eprintln("5.2 failed: $e")
+            }
+            std.sys.Stdio.eprintln("5.3 ${ask_recording(call, "When is the essay due?")?}")
+            std.sys.Stdio.eprintln("5.5 ${two_opinions(call)?}")
+            // 5.7 sets `.Nemotron`, and no Nemotron model is here, so it is refused by name.
+            match try key_words(["Kubernetes", "Ceph", "Grafana"]) {
+                .Ok(out) => std.sys.Stdio.eprintln("5.7 $out")
+                .Err(e) => std.sys.Stdio.eprintln("5.7 refused: $e")
+            }
+        } } }
+    } }
+}
