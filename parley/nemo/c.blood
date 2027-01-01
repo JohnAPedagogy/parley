@@ -1,0 +1,32 @@
+namespace parley.nemo
+
+// `struct parley_nemo_request` of open.c. Pointers are `u64`.
+@repr(C) @derive(Copy)
+struct CRequest { language: u64, translate_to: u64, boost: f32, max_alternatives: i32, stop_history_eou_ms: i32, punctuation: i8, verbatim: i8, profanity_filter: i8, drafts: i8 }
+
+/// The functions of `nemo_speech/asr.h` and open.c. Only `main` and tests can provide them, through `parley.Sys`.
+pub shareable extern service C {
+    fn version() -> std.ffi.CStr = "nemo_speech_asr_version"
+    fn last_error() -> std.ffi.CStr = "nemo_speech_asr_last_error"
+    fn open(path: std.ffi.CStr, gpu: i32, mut out: u64) -> i32 = "parley_nemo_open"
+    fn destroy(recognizer: u64) = "nemo_speech_asr_destroy"
+    fn recognize(recognizer: u64, mut request: CRequest, terms: [u64], samples: [f32], rate: i32, mut out: u64) -> i32 = "parley_nemo_recognize"
+    fn listen(recognizer: u64, mut request: CRequest, terms: [u64], mut out: u64) -> i32 = "parley_nemo_listen"
+    fn push(stream: u64, samples: [f32], rate: i32) -> i32 = "nemo_speech_asr_stream_push_f32"
+    fn force_endpoint(stream: u64) -> i32 = "nemo_speech_asr_stream_force_endpoint"
+    fn finish(stream: u64) -> i32 = "nemo_speech_asr_stream_finish"
+    fn next(stream: u64, mut out: u64) -> i32 = "nemo_speech_asr_stream_next"
+    fn close_stream(stream: u64) = "nemo_speech_asr_stream_close"
+    fn is_final(result: u64) -> i8 = "nemo_speech_asr_result_is_final"
+    fn audio_processed(result: u64) -> f32 = "nemo_speech_asr_result_audio_processed"
+    fn alternative_count(result: u64) -> u64 = "nemo_speech_asr_result_alternative_count"
+    fn transcript(result: u64, alternative: u64) -> std.ffi.CStr = "nemo_speech_asr_result_transcript"
+    fn word_count(result: u64, alternative: u64) -> u64 = "nemo_speech_asr_result_word_count"
+    fn word_text(result: u64, alternative: u64, word: u64) -> std.ffi.CStr = "nemo_speech_asr_result_word_text"
+    fn word_start(result: u64, alternative: u64, word: u64) -> i32 = "nemo_speech_asr_result_word_start_time"
+    fn word_end(result: u64, alternative: u64, word: u64) -> i32 = "nemo_speech_asr_result_word_end_time"
+    fn word_confidence(result: u64, alternative: u64, word: u64) -> f32 = "nemo_speech_asr_result_word_confidence"
+    fn language_count(result: u64, alternative: u64) -> u64 = "nemo_speech_asr_result_language_count"
+    fn language(result: u64, alternative: u64, index: u64) -> std.ffi.CStr = "nemo_speech_asr_result_language_code"
+    fn destroy_result(result: u64) = "nemo_speech_asr_result_destroy"
+}

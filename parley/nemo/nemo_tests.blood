@@ -1,0 +1,23 @@
+namespace parley.nemo
+
+test "the request structure has the size of open.c" {
+    assert std.mem.size_of<CRequest>() == 32
+}
+
+test "the library says its version" {
+    provide { std.sys.Host } { provide { parley.native.C, parley.native.Library.Real, C, Library.Real } {
+        assert Library.version() == "nemo-speech-asr 0.4.0"
+    } }
+}
+
+test "a model that is not there fails and names the file" {
+    provide { std.sys.Host } { provide { parley.native.C, parley.native.Library.Real, C, Library.Real } {
+        match try Library.open("D:/not/there/parakeet.gguf", -1) {
+            .Ok(_) => assert false
+            .Err(Error { code, message }) => {
+                assert code == 3
+                assert message.contains("D:/not/there/parakeet.gguf")
+            }
+        }
+    } }
+}

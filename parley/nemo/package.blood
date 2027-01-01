@@ -1,0 +1,11 @@
+/// NVIDIA's NeMo-Speech.cpp library: speech recognition with Parakeet and its family.
+Package {
+    name: "parley.nemo"
+    caps: [.Env]
+    deps: [Dep { name: "parley.native", allow_ffi: true, caps: [.Env] }]
+    test_caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Random, .Net, .Scheduler]
+    ffi: Ffi {
+        symbols: ["nemo_speech_asr_*", "parley_nemo_*", "strlen", "memcpy"]
+        windows: Link { c_sources: ["open.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"], libs: ["nemo_speech_asr_c"], lib_dirs: ["lib"], ld_flags: ["-Wl,/DELAYLOAD:nemo_speech_asr_c-3.dll"] }
+    }
+}

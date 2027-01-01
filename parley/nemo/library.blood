@@ -1,0 +1,154 @@
+namespace parley.nemo
+
+/// What the library answered instead of a result. `code` is its `nemo_speech_asr_status`.
+@derive(Show)
+pub struct Error {
+    pub code: i32
+    pub message: str
+}
+
+/// What is asked of one recognition.
+pub struct Request {
+    pub language: str = "en"
+    pub translate_to: str = ""
+    /// Words to listen for, and how hard.
+    pub terms: Vec<str> = []
+    pub boost: f32 = 0.0
+    pub max_alternatives: i32 = 1
+    /// Silence that ends an utterance when listening. 0 keeps the library's choice.
+    pub stop_history_eou_ms: i32 = 0
+    pub punctuation: bool = true
+    pub verbatim: bool = false
+    pub profanity_filter: bool = false
+    /// Also give results that may still change.
+    pub drafts: bool = false
+}
+
+/// A word, with its times in seconds.
+pub struct Word {
+    pub text: str
+    pub start: f64
+    pub end: f64
+    pub confidence: f32
+}
+
+pub struct Reading {
+    pub text: str
+    pub words: Vec<Word>
+    pub languages: Vec<str>
+}
+
+/// `finished` means the utterance will not change. `at` is the seconds of sound decoded. The best reading is first.
+pub struct Result {
+    pub finished: bool
+    pub at: f32
+    pub readings: Vec<Reading>
+}
+
+/// NVIDIA's C library in Blood's own types. A test can put a stand-in in its place.
+pub shareable service Library {
+    fn version() -> str
+    /// `gpu` -1 means the processor.
+    fn open(file: str, gpu: i32) -> u64 fails { Error }
+    fn close(model: u64)
+    fn recognize(model: u64, samples: [f32], rate: u32, request: Request) -> Result fails { Error }
+    fn listen(model: u64, request: Request) -> u64 fails { Error }
+    fn push(stream: u64, samples: [f32], rate: u32) fails { Error }
+    fn next(stream: u64) -> Option<Result> fails { Error }
+    fn force_endpoint(stream: u64) fails { Error }
+    fn finish(stream: u64) fails { Error }
+    fn close_stream(stream: u64)
+}
+
+pub layer Library.Real: Library needs { C } {
+    fn version() -> str { said(C.version()) }
+    fn open(file: str, gpu: i32) -> u64 fails { Error } {
+        let out: u64 = 0
+        provide { std.mem.Arena } { checked(C.open(c_text(file)?, gpu, mut out))? }
+        out
+    }
+    fn close(model: u64) { C.destroy(model) }
+    fn recognize(model: u64, samples: [f32], rate: u32, request: Request) -> Result fails { Error } {
+        let out: u64 = 0
+        provide { std.mem.Arena } {
+            let asked = c_request(request)?
+            let terms = c_terms(request.terms)?
+            checked(C.recognize(model, mut asked, terms.view_of(), samples, rate.to_i32(), mut out))?
+        }
+        taken(out)
+    }
+    fn listen(model: u64, request: Request) -> u64 fails { Error } {
+        let out: u64 = 0
+        provide { std.mem.Arena } {
+            let asked = c_request(request)?
+            let terms = c_terms(request.terms)?
+            checked(C.listen(model, mut asked, terms.view_of(), mut out))?
+        }
+        out
+    }
+    fn push(stream: u64, samples: [f32], rate: u32) fails { Error } { checked(C.push(stream, samples, rate.to_i32()))? }
+    fn next(stream: u64) -> Option<Result> fails { Error } {
+        let out: u64 = 0
+        checked(C.next(stream, mut out))?
+        let found: Option<Result> = if out == 0 { .None } else { .Some(taken(out)) }
+        found
+    }
+    fn force_endpoint(stream: u64) fails { Error } { checked(C.force_endpoint(stream))? }
+    fn finish(stream: u64) fails { Error } { checked(C.finish(stream))? }
+    fn close_stream(stream: u64) { C.close_stream(stream) }
+}
+
+// The library owns its texts, so they are copied at once.
+priv fn said(text: std.ffi.CStr) -> str { text.to_str() catch { std.Malformed { .. } => "" } }
+
+priv fn checked(status: i32) needs { C } fails { Error } {
+    if status != 0 { fail Error { code: status, message: said(C.last_error()) } }
+}
+
+priv fn c_text(text: str) -> std.ffi.CStr needs { std.mem.Arena } fails { Error } {
+    std.ffi.CStr.from_str(text) catch { std.Malformed { at } => fail Error { code: 1, message: "the text has a zero byte at $at" } }
+}
+
+priv fn c_request(request: Request) -> CRequest needs { std.mem.Arena } fails { Error } {
+    CRequest {
+        language: std.ffi.CStr.as_ptr(c_text(request.language)?)
+        translate_to: std.ffi.CStr.as_ptr(c_text(request.translate_to)?)
+        boost: request.boost
+        max_alternatives: request.max_alternatives
+        stop_history_eou_ms: request.stop_history_eou_ms
+        punctuation: flag(request.punctuation)
+        verbatim: flag(request.verbatim)
+        profanity_filter: flag(request.profanity_filter)
+        drafts: flag(request.drafts)
+    }
+}
+
+priv fn flag(on: bool) -> i8 { if on { 1 } else { 0 } }
+
+priv fn c_terms(terms: Vec<str>) -> Vec<u64> needs { std.mem.Arena } fails { Error } {
+    let all: Vec<u64> = []
+    for term in terms { all.push(std.ffi.CStr.as_ptr(c_text(term)?)) }
+    all
+}
+
+// Copies a result and destroys it. The library gives word times in milliseconds.
+priv fn taken(result: u64) -> Result needs { C } {
+    let readings: Vec<Reading> = []
+    for a in 0..C.alternative_count(result) {
+        let words: Vec<Word> = []
+        for w in 0..C.word_count(result, a) {
+            words.push(Word {
+                text: said(C.word_text(result, a, w))
+                start: C.word_start(result, a, w).to_f64() / 1000.0
+                end: C.word_end(result, a, w).to_f64() / 1000.0
+                confidence: C.word_confidence(result, a, w)
+            })
+        }
+        let languages: Vec<str> = []
+        for i in 0..C.language_count(result, a) { languages.push(said(C.language(result, a, i))) }
+        readings.push(Reading { text: said(C.transcript(result, a)), words: move words, languages: move languages })
+    }
+    let found = Result { finished: C.is_final(result) != 0, at: C.audio_processed(result), readings: move readings }
+    C.destroy_result(result)
+    found
+}
