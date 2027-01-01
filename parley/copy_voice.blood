@@ -1,0 +1,9 @@
+namespace parley
+
+/// Records from the microphone for this long.
+pub fn record(seconds: f64) -> Sound needs { Speech } fails { Failure } { Speech.record(seconds)? }
+
+/// A voice that sounds like the person in the recording. It needs about four seconds with two of speech in them.
+pub fn copy_voice(sample: Sound) -> Voice needs { Speech } fails { Failure } {
+    Voice { sample: .Some(Speech.copy_voice(sample)?) }
+}

@@ -1,0 +1,58 @@
+namespace parley
+
+// Moonshine's copied voices, and recording what they are copied from.
+
+priv fn record_of(seconds: f64) -> Sound needs { Device } fails { Failure } {
+    Device.listen(true)?
+    defer stop_listening()
+    let samples: Vec<f32> = []
+    let rate: u32 = 16000
+    while samples.len().to_f64() < seconds * rate.to_f64() {
+        let part = try { Device.read()? } catch {
+            Failure.Ended => break
+            e => fail e.clone()
+        }
+        if part.samples.is_empty() { continue }
+        rate = part.rate
+        for x in part.samples { samples.push(x) }
+    }
+    Sound { samples: move samples, rate: rate }
+}
+
+priv fn stop_listening() needs { Device } { try { Device.listen(false)? } catch { _ => {} } }
+
+priv fn no_speech(why: str) -> Failure { Failure.BadSound { why: why.clone() } }
+
+// The four seconds of the recording with the most speech in them, at 16 kHz.
+priv fn clip_of(speakers: std.sync.Mutex<Map<str, i32>>, setup: Setup, sample: Sound) -> Sound needs { parley.moonshine.Library } fails { Failure } {
+    if sample.samples.is_empty() || sample.rate == 0 { fail no_speech("the recording is empty") }
+    // The search is a call of a voice, and any voice will do.
+    let voice = Voice {}
+    let handle = take_speaker(speakers, setup, voice)?
+    let found = try { parley.moonshine.Library.clip(handle, sample.samples, sample.rate, [])? }
+    give_back(speakers, open_voice_name(setup, voice), handle)
+    match found {
+        .Ok(clip) => {
+            if !clip.complete || clip.samples.is_empty() { fail no_speech("there is not enough speech to copy a voice from") }
+            Sound { samples: clip.samples.clone(), rate: 16000 }
+        }
+        .Err(e) => fail voice_failure("the voice", e)
+    }
+}
+
+// An open copy of a voice, taken out of `open`. A new one is opened if there is none.
+priv fn take_copy(speakers: std.sync.Mutex<Map<str, i32>>, setup: Setup, voice: Voice, sample: Sound) -> i32 needs { parley.moonshine.Library } fails { Failure } {
+    if sample.samples.is_empty() { fail no_speech("the copied voice has no recording yet") }
+    let key = open_voice_name(setup, voice)
+    let taken = speakers.with { mut open =>
+        try {
+            let handle = kept(mut open, key, { => parley.moonshine.Library.open_voice_from_clip(voice.language, sample.samples, voice_options(setup, voice))? })?
+            let _ = open.remove(key)
+            handle
+        }
+    }
+    match taken {
+        .Ok(handle) => handle
+        .Err(e) => fail voice_failure("zipvoice", e)
+    }
+}

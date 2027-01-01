@@ -1,0 +1,86 @@
+namespace parley
+
+priv fn after_silence(speech: Sound, seconds: u64) -> Sound {
+    let samples: Vec<f32> = Vec.filled(seconds * speech.rate.to_u64(), 0.0)
+    for x in speech.samples { samples.push(x) }
+    Sound { samples: move samples, rate: speech.rate }
+}
+
+priv fn not_copied(sample: Sound) -> bool needs { Speech } {
+    match try copy_voice(sample) {
+        .Ok(_) => false
+        .Err(e) => e is .BadSound { .. }
+    }
+}
+
+test "a copied voice replaces the name, is built from memory and is told the transcript" {
+    provide { Probe.Kept } { provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            let voice = Voice { name: "kokoro_am_adam", sample: .Some(Sound { samples: Vec.filled(300, 0.1), rate: 16000 }), settings: [Setting { name: "zipvoice_clone_transcript", value: "hello there" }] }
+            let _ = synthesize("Hi.", voice)?
+            assert Probe.option("voice") == "zipvoice"
+            assert Probe.option("zipvoice_clone_transcript") == "hello there"
+            assert Probe.option("zipvoice_clone_sample_rate") == "16000"
+            assert Probe.clone_length() == 300
+        } }
+    } } }
+}
+
+test "a copied voice with no recording, and an empty recording, are refused" {
+    provide { Probe.Kept } { provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            let unfinished = Voice { sample: .Some(Sound { samples: [] }) }
+            match try synthesize("Hi.", unfinished) {
+                .Ok(_) => assert false
+                .Err(e) => assert e is .BadSound { .. }
+            }
+            assert not_copied(Sound { samples: [] })
+            assert not_copied(Sound { samples: Vec.filled(10, 0.0), rate: 0 })
+        } }
+    } } }
+}
+
+test "recording takes the time asked for, or what there is" {
+    provide { Probe.Kept } { provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, parley.native.Turns.Real, Device.Blocks, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            assert record(1.0)?.samples.len() == 16000
+            assert record(5.0)?.samples.len() == 16000
+        } }
+    } } }
+}
+
+// With the real voice detector. Copying with ZipVoice itself needs its model, which is not downloaded.
+
+@tag("models") @timeout(ms: 900000)
+test "a clip comes back at 16 khz however it was recorded" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let voice = copy_voice(after_silence(asset("two_cities_librivox_48k.wav")?, 2))?
+        assert voice.sample.is_some()
+        let clip = voice.sample.clone().unwrap_or(Sound { samples: [] })
+        assert clip.rate == 16000
+        assert clip.samples.len() == 64000
+    } } } }
+}
+
+@tag("models") @timeout(ms: 900000)
+test "silence, and a recording shorter than the clip, yield no clip" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        assert not_copied(Sound { samples: Vec.filled(96000, 0.0), rate: 16000 })
+        assert not_copied(Sound.part(asset("beckett.wav")?, 0, 16000))
+    } } } }
+}
+
+@tag("models") @timeout(ms: 900000)
+test "speech after silence is found" {
+    provide { std.sys.Host } { provide { Sys } {
+        let speech = asset("two_cities.wav")?
+        let sound = after_silence(speech, 2)
+        let handle = parley.moonshine.Library.open_voice("en_us", voice_options(real_setup(), Voice {}))?
+        defer parley.moonshine.Library.close_voice(handle)
+        let clip = parley.moonshine.Library.clip(handle, sound.samples, sound.rate, [])?
+        assert clip.complete
+        assert clip.samples.len() == 64000
+        assert clip.speech >= 2.0
+        assert clip.start > 1.5
+    } }
+}

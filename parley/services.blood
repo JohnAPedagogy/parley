@@ -21,6 +21,8 @@ pub shareable service Speech {
     fn voices(language: str) -> Vec<str> fails { Failure }
     fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound fails { Failure }
     fn play(sound: Sound) fails { Failure }
+    fn record(seconds: f64) -> Sound fails { Failure }
+    fn copy_voice(sample: Sound) -> Sound fails { Failure }
     fn phonemes(text: str, language: str) -> str fails { Failure }
     fn meaning(text: str) -> Vec<f32> fails { Failure }
     fn turn_finished(sound: Sound) -> f64 fails { Failure }

@@ -5,7 +5,10 @@ namespace parley
 priv fn voice_folder(setup: Setup) -> str { "${setup.models}/moonshine/tts" }
 
 priv fn voice_options(setup: Setup, voice: Voice) -> Vec<parley.moonshine.Pair> {
-    let options = [parley.moonshine.Pair { name: "g2p_root", value: voice_folder(setup) }, parley.moonshine.Pair { name: "voice", value: voice.name.clone() }]
+    // A copied voice replaces the name.
+    let name = if voice.sample.is_some() { "zipvoice" } else { voice.name.clone() }
+    let options = [parley.moonshine.Pair { name: "g2p_root", value: voice_folder(setup) }, parley.moonshine.Pair { name: "voice", value: move name }]
+    if voice.sample is .Some(sample) { options.push(parley.moonshine.Pair { name: "zipvoice_clone_sample_rate", value: "${sample.rate}" }) }
     if voice.speed != 1.0 { options.push(parley.moonshine.Pair { name: "speed", value: "${voice.speed}" }) }
     for s in voice.settings { options.push(parley.moonshine.Pair { name: s.name.clone(), value: s.value.clone() }) }
     options
@@ -22,6 +25,12 @@ priv fn kept(mut open: Map<str, i32>, key: str, open_it: () -> i32 fails E) -> i
 priv fn open_voice_name(setup: Setup, voice: Voice) -> str {
     let name = "${voice.language}"
     for o in voice_options(setup, voice) { name.push("\n${o.name}=${o.value}") }
+    // Two recordings make two voices.
+    if voice.sample is .Some(sample) {
+        let sum = 0.0
+        for i in 0..sample.samples.len() { sum += std.f32.to_f64(sample.samples[i]) * (i % 997 + 1).to_f64() }
+        name.push("\nclip=${sample.samples.len()} ${sum}")
+    }
     name
 }
 

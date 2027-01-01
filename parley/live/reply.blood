@@ -15,7 +15,7 @@ priv fn voice_failure(name: str, error: parley.moonshine.Error) -> Failure {
 
 // An open voice that nobody is using, taken out of `open`. A new one is opened if there is none.
 priv fn take_speaker(speakers: std.sync.Mutex<Map<str, i32>>, setup: Setup, voice: Voice) -> i32 needs { parley.moonshine.Library } fails { Failure } {
-    if voice.sample.is_some() { fail Failure.Unsupported { what: "copied voices are not spoken yet" } }
+    if voice.sample is .Some(sample) { return take_copy(speakers, setup, voice, sample)? }
     let key = open_voice_name(setup, voice)
     // The engine speaks with its default voice when it does not know a name, so the name is checked first.
     let unopened = speakers.with { mut open => !open.contains(key) }

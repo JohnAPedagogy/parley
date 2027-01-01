@@ -46,9 +46,18 @@ shareable service Probe {
     fn passes() -> u64
     fn flags() -> u32
     fn samples() -> u64
+    fn cloned(length: u64, options: Vec<parley.moonshine.Pair>) -> i32
+    fn clone_length() -> u64
 }
 
 layer Probe.Kept: Probe {
+    let clip_length: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    fn cloned(length: u64, options: Vec<parley.moonshine.Pair>) -> i32 {
+        clip_length.with { mut n => n = length }
+        seen.with { mut s => for o in options { s.options.insert(o.name.clone(), o.value.clone()) } }
+        9
+    }
+    fn clone_length() -> u64 { clip_length.with { mut n => n } }
     let seen: std.sync.Mutex<Seen> = std.sync.Mutex.new(Seen {})
     fn loaded(folder: str, kind: u32, options: Vec<parley.moonshine.Pair>) -> i32 {
         seen.with { mut s =>
@@ -111,7 +120,7 @@ layer parley.moonshine.Library.Fake: parley.moonshine.Library needs { Probe } {
         [1.0, 0.0]
     }
     fn open_voice(language: str, options: Vec<parley.moonshine.Pair>) -> i32 { -1 }
-    fn open_voice_from_clip(language: str, clip: [f32], options: Vec<parley.moonshine.Pair>) -> i32 { -1 }
+    fn open_voice_from_clip(language: str, clip: [f32], options: Vec<parley.moonshine.Pair>) -> i32 { Probe.cloned(clip.len(), options) }
     fn close_voice(voice: i32) {}
     fn speak(voice: i32, text: str, options: Vec<parley.moonshine.Pair>) -> parley.moonshine.Spoken { parley.moonshine.Spoken { samples: [], rate: 24000 } }
     fn speak_phonemes(voice: i32, symbols: str, options: Vec<parley.moonshine.Pair>) -> parley.moonshine.Spoken { parley.moonshine.Spoken { samples: [], rate: 24000 } }

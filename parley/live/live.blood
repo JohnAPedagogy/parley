@@ -19,6 +19,10 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
     let phonemizers: std.sync.Mutex<Map<str, i32>> = std.sync.Mutex.new(Map.new<str, i32>())
     defer close_phonemizers(phonemizers)
 
+    fn record(seconds: f64) -> Sound fails { Failure } { record_of(seconds)? }
+
+    fn copy_voice(sample: Sound) -> Sound fails { Failure } { clip_of(speakers, setup, sample)? }
+
     fn phonemes(text: str, language: str) -> str fails { Failure } { pronounce(phonemizers, setup, text, language)? }
 
     fn meaning(text: str) -> Vec<f32> fails { Failure } { meaning_of(meanings, setup, text)? }
