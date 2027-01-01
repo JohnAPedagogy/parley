@@ -1,0 +1,156 @@
+namespace parley
+
+/// A piece of sound with one channel. Samples run from -1 to 1.
+pub struct Sound {
+    pub samples: Vec<f32>
+    /// Samples for each second.
+    pub rate: u32 = 16000
+}
+
+/// Reads a WAV file of 16 or 24 bit PCM, or 32 bit float. Several channels are mixed to one.
+pub fn Sound.read(path: str) -> Sound needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    from_wav(bytes)?
+}
+
+/// Writes the sound as a 16 bit PCM WAV file of one channel.
+pub fn Sound.write(s: Sound, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, to_wav(s))?
+}
+
+/// The samples from `from` up to, but not including, `to`. Both are cut off at the end of the sound.
+pub fn Sound.part(s: Sound, from: u64, to: u64) -> Sound {
+    let end = std.num.min(to, s.samples.len())
+    let start = std.num.min(from, end)
+    Sound { samples: s.samples.slice(start, end), rate: s.rate }
+}
+
+/// The sound as the bytes of a 16 bit WAV file.
+pub fn Sound.wav(s: Sound) -> Vec<u8> { to_wav(s) }
+
+/// The sound held in the bytes of a WAV file.
+pub fn Sound.from_wav(bytes: [u8]) -> Sound fails { Failure } { from_wav(bytes)? }
+
+priv fn seconds(s: Sound) -> f64 { s.samples.len().to_f64() / s.rate.to_u64().to_f64() }
+
+priv fn mono(interleaved: [f32], channels: u32) -> Vec<f32> {
+    let n = channels.to_u64()
+    let out: Vec<f32> = []
+    if n == 0 { return out }
+    for frame in 0..(interleaved.len() / n) {
+        let total: f32 = 0.0
+        for c in 0..n { total += interleaved[frame * n + c] }
+        out.push(total / n.to_f64().to_f32())
+    }
+    out
+}
+
+// Linear interpolation between the two nearest samples.
+priv fn at_rate(s: Sound, rate: u32) -> Sound {
+    if rate == s.rate || s.samples.is_empty() { return Sound { samples: s.samples.clone(), rate: rate } }
+    let from = s.rate.to_u64()
+    let to = rate.to_u64()
+    let last = s.samples.len() - 1
+    let out: Vec<f32> = []
+    for i in 0..(s.samples.len() * to / from) {
+        let j = i * from / to
+        let part = ((i * from % to).to_f64() / to.to_f64()).to_f32()
+        let a = s.samples[j]
+        let b = s.samples[std.num.min(j + 1, last)]
+        out.push(a + (b - a) * part)
+    }
+    Sound { samples: move out, rate: rate }
+}
+
+priv fn to_wav(s: Sound) -> Vec<u8> {
+    let data = (s.samples.len() * 2).to_u32()
+    let out = std.bytes.Bytes.with_capacity(44 + data.to_u64())
+    out.push_str("RIFF")
+    out.push_u32_le(36 + data)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(1)
+    out.push_u32_le(s.rate)
+    out.push_u32_le(s.rate * 2)
+    out.push_u16_le(2)
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(data)
+    for x in s.samples {
+        let clamped = std.f32.clamp(x, -1.0, 1.0)
+        out.push_u16_le(((std.f32.to_i32(clamped * 32767.0) + 65536) % 65536).to_u16())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn bad(why: str) -> Failure { Failure.BadSound { why: why.clone() } }
+
+priv fn u16_at(bytes: [u8], at: u64) -> u16 {
+    bytes[at].to_u16() | (bytes[at + 1].to_u16() << 8)
+}
+
+priv fn u32_at(bytes: [u8], at: u64) -> u32 {
+    u16_at(bytes, at).to_u32() | (u16_at(bytes, at + 2).to_u32() << 16)
+}
+
+// Whether the four bytes at `at` spell `tag`.
+priv fn tagged(bytes: [u8], at: u64, tag: str) -> bool {
+    for i in 0..4 { if bytes[at + i] != tag.byte(i) { return false } }
+    true
+}
+
+priv fn from_wav(bytes: [u8]) -> Sound fails { Failure } {
+    if bytes.len() < 12 || !tagged(bytes, 0, "RIFF") || !tagged(bytes, 8, "WAVE") { fail bad("not a WAV file") }
+    let kind: u16 = 0
+    let channels: u32 = 0
+    let rate: u32 = 0
+    let bits: u16 = 0
+    let at: u64 = 12
+    while at + 8 <= bytes.len() {
+        let size = u32_at(bytes, at + 4).to_u64()
+        let body = at + 8
+        if size > bytes.len() - body { fail bad("the file is cut short") }
+        if tagged(bytes, at, "fmt ") {
+            if size < 16 { fail bad("the format block is too small") }
+            kind = u16_at(bytes, body)
+            channels = u16_at(bytes, body + 2).to_u32()
+            rate = u32_at(bytes, body + 4)
+            bits = u16_at(bytes, body + 14)
+            // The extensible format keeps the real kind further on.
+            if kind == 0xFFFE && size >= 26 { kind = u16_at(bytes, body + 24) }
+        } else if tagged(bytes, at, "data") {
+            let pcm = kind == 1 && (bits == 16 || bits == 24)
+            if !(pcm || (kind == 3 && bits == 32)) { fail bad("only PCM of 16 or 24 bits and 32 bit float are read") }
+            if channels == 0 || rate == 0 { fail bad("no channels or no sample rate") }
+            let samples = decode(bytes, body, size, bits)
+            return Sound { samples: mono(samples, channels), rate: rate }
+        }
+        // Blocks start on even offsets.
+        at = body + size + size % 2
+    }
+    fail bad("no sound data")
+}
+
+// A two's complement number whose sign bit is worth `half`, scaled to run from -1 to 1.
+priv fn signed(raw: u32, half: u32) -> f32 {
+    let value = raw.to_u64().to_f64()
+    let limit = half.to_u64().to_f64()
+    (if value >= limit { value - 2.0 * limit } else { value }).to_f32() / limit.to_f32()
+}
+
+priv fn decode(bytes: [u8], from: u64, size: u64, bits: u16) -> Vec<f32> {
+    let width = (bits / 8).to_u64()
+    let out: Vec<f32> = []
+    for i in 0..(size / width) {
+        let at = from + i * width
+        if bits == 16 {
+            out.push(signed(u16_at(bytes, at).to_u32(), 32768))
+        } else if bits == 24 {
+            out.push(signed(u16_at(bytes, at).to_u32() | (bytes[at + 2].to_u32() << 16), 8388608))
+        } else {
+            out.push(std.f32.from_bits(u32_at(bytes, at)))
+        }
+    }
+    out
+}

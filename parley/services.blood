@@ -1,0 +1,15 @@
+namespace parley
+
+/// Why a call failed.
+@derive(Show)
+pub enum Failure {
+    NoModel { name: str, fix: str }
+    Unsupported { what: str }
+    BadSound { why: str }
+    NoDevice { why: str }
+    NotUnderstood { heard: str }
+    Stopped { phrase: str }
+    /// The sound stopped for good, for example because a caller hung up.
+    Ended
+    Engine { model: str, code: i32, message: str }
+}

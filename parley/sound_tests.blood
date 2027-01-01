@@ -1,0 +1,141 @@
+namespace parley
+
+// Builds a WAV file. Samples are given from -1 to 1 and written as PCM of 16 or 24 bits, or as 32-bit float.
+priv fn wav_bytes(rate: u32, channels: u16, bits: u16, interleaved: [f32]) -> Vec<u8> {
+    let width = (bits / 8).to_u64()
+    let data = interleaved.len() * width
+    let mut_out = std.bytes.Bytes.new()
+    mut_out.push_str("RIFF")
+    mut_out.push_u32_le((36 + data).to_u32())
+    mut_out.push_str("WAVEfmt ")
+    mut_out.push_u32_le(16)
+    mut_out.push_u16_le(if bits == 32 { 3 } else { 1 })
+    mut_out.push_u16_le(channels)
+    mut_out.push_u32_le(rate)
+    mut_out.push_u32_le(rate * channels.to_u32() * width.to_u32())
+    mut_out.push_u16_le((channels.to_u64() * width).to_u16())
+    mut_out.push_u16_le(bits)
+    mut_out.push_str("data")
+    mut_out.push_u32_le(data.to_u32())
+    for x in interleaved {
+        if bits == 16 {
+            mut_out.push_u16_le(((std.f32.to_i32(x * 32767.0) + 65536) % 65536).to_u16())
+        } else if bits == 24 {
+            mut_out.push_u24_le(((std.f32.to_i32(x * 8388607.0) + 16777216) % 16777216).to_u32())
+        } else {
+            mut_out.push_u32_le(std.f32.to_bits(x))
+        }
+    }
+    std.bytes.Bytes.into_vec(move mut_out)
+}
+
+priv fn cut(bytes: Vec<u8>, at: u64) -> Vec<u8> { bytes.slice(0, at) }
+
+priv fn near(got: f32, want: f32, within: f32) -> bool { std.f32.abs(got - want) <= within }
+
+priv fn same(got: [f32], want: [f32]) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() { if !near(got[i], want[i], 0.000001) { return false } }
+    true
+}
+
+priv struct Spread { high: f32, low: f32, mean: f32 }
+
+priv fn spread(samples: [f32]) -> Spread {
+    let high: f32 = samples[0]
+    let low: f32 = samples[0]
+    let total: f64 = 0.0
+    for x in samples {
+        if x > high { high = x }
+        if x < low { low = x }
+        total += std.f32.to_f64(x)
+    }
+    Spread { high: high, low: low, mean: (total / samples.len().to_f64()).to_f32() }
+}
+
+// The measure of the original tests (doctest's Approx): the difference, beside one plus the larger value.
+priv fn about(a: f32, b: f32, part: f32) -> bool {
+    std.f32.abs(a - b) < part * (1.0 + std.f32.max(std.f32.abs(a), std.f32.abs(b)))
+}
+
+test "resampler-test" {
+    provide { std.sys.Host } {
+        let folder = std.sys.Env.var("PARLEY_RECORDINGS") ?? "D:/work/Favorites/artefacts/Repos/asr/moonshine/test-assets"
+        let sound = Sound.read("$folder/two_cities.wav")?
+        assert sound.rate == 48000
+        let was = spread(sound.samples)
+        for rate in [16000u32, 96000] {
+            let now = spread(at_rate(sound, rate).samples)
+            assert about(was.high, now.high, 0.005)
+            assert about(was.low, now.low, 0.005)
+            assert about(was.mean, now.mean, 0.001)
+        }
+    }
+}
+
+test "downmixToMono copies a mono input rather than aliasing it" {
+    let input: Vec<f32> = [0.1, -0.2, 0.3]
+    assert same(mono(input, 1), input)
+}
+
+test "downmixToMono averages the channels" {
+    assert same(mono([1.0, 0.0, 0.0, 1.0, -1.0, -1.0], 2), [0.5, 0.5, -1.0])
+}
+
+test "downmixToMono keeps audio that arrives only on the right channel" {
+    assert same(mono([0.0, 0.8, 0.0, -0.8, 0.0, 0.4, 0.0, -0.4], 2), [0.4, -0.4, 0.2, -0.2])
+}
+
+test "downmixToMono handles more than two channels" {
+    assert same(mono([0.0, 0.0, 0.6, 0.0, 0.0, 0.0, 0.9, 0.0], 4), [0.15, 0.225])
+}
+
+test "resampleTo16k passes 16 kHz audio straight through" {
+    let sound = Sound { samples: [0.1, -0.2, 0.3] }
+    assert same(at_rate(sound, 16000).samples, [0.1, -0.2, 0.3])
+}
+
+test "resampleTo16k downsamples 48 kHz by three" {
+    let input: Vec<f32> = []
+    for i in 0..300 { input.push(std.f32.sin(i.to_f64().to_f32() / 10.0)) }
+    let out = at_rate(Sound { samples: input.clone(), rate: 48000 }, 16000)
+    assert out.samples.len() == 100
+    assert near(out.samples[10], input[30], 0.000001)
+}
+
+test "odd wav files are read or refused" {
+    provide { std.mem.Arena } {
+        // Two channels of opposite sign mix to zero.
+        let stereo = Sound.from_wav(wav_bytes(44100, 2, 24, [0.5, -0.5, 0.5, -0.5]))?
+        assert stereo.rate == 44100
+        assert same(stereo.samples, [0.0, 0.0])
+        assert Sound.from_wav(wav_bytes(8000, 1, 16, []))?.samples.is_empty()
+        let floats = Sound.from_wav(wav_bytes(16000, 1, 32, [0.25, -0.25]))?
+        assert same(floats.samples, [0.25, -0.25])
+        let nothing: Vec<u8> = []
+        assert refused(nothing)
+        assert refused(std.bytes.of_str("RIFF"))
+        assert refused(cut(wav_bytes(16000, 1, 16, [0.1, 0.2]), 30))
+        assert refused(cut(wav_bytes(16000, 1, 16, [0.1, 0.2]), 46))
+    }
+}
+
+priv fn refused(bytes: Vec<u8>) -> bool {
+    if (try Sound.from_wav(bytes)) is .Err(e) { e is Failure.BadSound { .. } } else { false }
+}
+
+test "a sound written as a wav file reads back" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("parley")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let path = "${dir.path()}/a.wav"
+        Sound.write(Sound { samples: [0.5, -0.5, 1.0, -1.0, 2.0], rate: 8000 }, path)?
+        let back = Sound.read(path)?
+        assert back.rate == 8000
+        assert back.samples.len() == 5
+        assert near(back.samples[0], 0.5, 0.0001)
+        assert near(back.samples[4], 1.0, 0.0001)
+        assert same(Sound.part(back, 1, 3).samples, [back.samples[1], back.samples[2]])
+        assert Sound.part(back, 3, 99).samples.len() == 2
+    }
+}
