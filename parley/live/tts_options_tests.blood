@@ -3,7 +3,7 @@ namespace parley
 // As Moonshine's tests of its voices on the other devices, on the real engines.
 
 @tag("models") @timeout(ms: 900000)
-test "longer text gives more sound, speed shortens it, and each call stands alone" {
+test "longer text gives more sound, speed shortens it, samples are in range, and each call stands alone" {
     provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
         let short = synthesize("Hello.")?
         let long = synthesize("Hello. This is a much longer sentence, with many more words in it.")?
@@ -11,6 +11,7 @@ test "longer text gives more sound, speed shortens it, and each call stands alon
         let fast = synthesize("Hello. This is a much longer sentence, with many more words in it.", Voice { speed: 1.5 })?
         assert fast.samples.len() < long.samples.len()
         assert !synthesize("Hello.")?.samples.is_empty()
+        for x in long.samples { assert x >= -1.0 && x <= 1.0 }
     } } } }
 }
 
