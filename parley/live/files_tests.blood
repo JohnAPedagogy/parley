@@ -1,0 +1,45 @@
+namespace parley
+
+priv fn sizes() -> Vec<u64> needs { Device } fails { Failure } {
+    let found: Vec<u64> = []
+    loop () {
+        match try Device.read() {
+            .Ok(sound) => {
+                found.push(sound.samples.len())
+                continue()
+            }
+            .Err(Failure.Ended) => break
+            .Err(e) => fail e
+        }
+    }
+    found
+}
+
+test "a WAV file is a microphone, and what is played goes into a WAV file" {
+    provide { std.sys.MemFs() } {
+        Sound.write(Sound { samples: Vec.filled(3000, 0.25), rate: 16000 }, "/in.wav")?
+        provide { Device.Files("/in.wav", "/out.wav") } {
+            Device.listen(true)?
+            let blocks = sizes()?
+            assert blocks.len() == 3
+            assert blocks[0] == 1024 && blocks[1] == 1024 && blocks[2] == 952
+            let ten = Sound { samples: Vec.filled(10, 0.5), rate: 24000 }
+            Device.play(ten)?
+            Device.play(ten)?
+        }
+        let out = Sound.read("/out.wav")?
+        assert out.samples.len() == 20
+        assert out.rate == 24000
+    }
+}
+
+test "a microphone file that is not there is a missing device" {
+    provide { std.sys.MemFs() } {
+        provide { Device.Files("/none.wav", "/out.wav") } {
+            match try Device.read() {
+                .Err(Failure.NoDevice { why }) => assert why.contains("/none.wav")
+                _ => assert false
+            }
+        }
+    }
+}

@@ -1,0 +1,66 @@
+namespace parley
+
+// What has been read from the microphone's file, and what has been played.
+struct Tape {
+    heard: Option<Sound> = .None
+    at: u64 = 0
+    played: Vec<f32> = []
+    played_rate: u32 = 0
+}
+
+// How many samples one `read` gives.
+const BLOCK: u64 = 1024
+
+priv fn file_failure(path: str) -> Failure { Failure.NoDevice { why: "$path cannot be used" } }
+
+/// A WAV file in place of the microphone, and one in place of the loudspeaker.
+pub layer Device.Files(move microphone: str, move loudspeaker: str): Device needs { std.sys.Fs } {
+    let tape: std.sync.Mutex<Tape> = std.sync.Mutex.new(Tape {})
+
+    fn microphones() -> Vec<str> fails { Failure } { [microphone.clone()] }
+    fn loudspeakers() -> Vec<str> fails { Failure } { [loudspeaker.clone()] }
+    // Nothing that is played can reach the microphone's file.
+    fn cancels_echo() -> bool { true }
+    fn listen(on: bool) fails { Failure } {}
+
+    fn read() -> Sound fails { Failure } {
+        let unread = tape.with { mut t => t.heard.is_none() }
+        if unread {
+            let sound = try { Sound.read(microphone)? } catch {
+                Failure.BadSound { why } => fail Failure.BadSound { why: why.clone() }
+                _ => fail file_failure(microphone)
+            }
+            tape.with { mut t => t.heard = .Some(move sound) }
+        }
+        let block: Option<Sound> = tape.with { mut t =>
+            let next: Option<Sound> = .None
+            if t.heard is .Some(all) {
+                if t.at < all.samples.len() {
+                    next = .Some(Sound.part(all, t.at, t.at + BLOCK))
+                    t.at += BLOCK
+                }
+            }
+            next
+        }
+        let .Some(sound) = block else { fail Failure.Ended }
+        sound
+    }
+
+    // The file is written again at each call, so it is whole whenever the program stops.
+    fn play(sound: Sound) fails { Failure } {
+        let whole: Option<Sound> = tape.with { mut t =>
+            let all: Option<Sound> = .None
+            if t.played_rate == 0 || t.played_rate == sound.rate {
+                t.played_rate = sound.rate
+                for x in sound.samples { t.played.push(x) }
+                all = .Some(Sound { samples: t.played.clone(), rate: t.played_rate })
+            }
+            all
+        }
+        let .Some(all) = whole else { fail Failure.BadSound { why: "the sounds played into one file must have one rate" } }
+        try { Sound.write(all, loudspeaker)? } catch { _ => fail file_failure(loudspeaker) }
+    }
+
+    fn playing() -> bool { false }
+    fn stop() {}
+}
