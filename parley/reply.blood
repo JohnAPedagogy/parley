@@ -1,0 +1,33 @@
+namespace parley
+
+/// A reply that is spoken while it is still being written. It must be closed.
+pub linear struct Reply { priv id: u32 }
+
+/// Starts a spoken reply. With `play: false` the sound is not played: `next_sound` hands it back.
+pub fn Reply.open(voice: Voice = Voice {}, play: bool = true) -> Reply needs { Speech } fails { Failure } {
+    Reply { id: Speech.reply_open(voice, play)? }
+}
+
+/// Adds text. A sentence is spoken once it is complete.
+pub fn Reply.push(reply: Reply, piece: str) needs { Speech } fails { Failure } {
+    if piece.is_empty() { return }
+    Speech.reply_push(reply.id, piece)?
+}
+
+/// Speaks what is there without waiting for the end of a sentence.
+pub fn Reply.flush(reply: Reply) needs { Speech } fails { Failure } { Speech.reply_flush(reply.id)? }
+
+/// Says that the text is complete, and waits for the speech that is played.
+pub fn Reply.finish(reply: Reply) needs { Speech } fails { Failure } { Speech.reply_finish(reply.id)? }
+
+/// The next piece of sound, when `play` is false. Nothing when more text is needed, or when the reply is over.
+pub fn Reply.next_sound(reply: Reply) -> Option<Sound> needs { Speech } fails { Failure } { Speech.reply_next(reply.id)? }
+
+/// Whether the reply can still be heard.
+pub fn Reply.is_speaking(reply: Reply) -> bool needs { Speech } { Speech.reply_speaking(reply.id) }
+
+/// Ends the reply, and stops speech that is still going.
+pub fn Reply.close(move r: Reply) needs { Speech } {
+    let Reply { id } = r
+    Speech.reply_close(id)
+}

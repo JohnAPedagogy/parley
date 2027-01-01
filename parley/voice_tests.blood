@@ -15,6 +15,13 @@ priv layer Speech.Reporting: Speech {
     fn ears_mute(ears: u32, on: bool) {}
     fn ears_finish(ears: u32) fails { Failure } {}
     fn ears_close(ears: u32) {}
+    fn reply_open(voice: Voice, play: bool) -> u32 fails { Failure } { fail Failure.Unsupported { what: "not in this stand-in" } }
+    fn reply_push(reply: u32, piece: str) fails { Failure } {}
+    fn reply_flush(reply: u32) fails { Failure } {}
+    fn reply_finish(reply: u32) fails { Failure } {}
+    fn reply_next(reply: u32) -> Option<Sound> fails { Failure } { .None }
+    fn reply_speaking(reply: u32) -> bool { false }
+    fn reply_close(reply: u32) {}
 }
 
 test "say() speaks outside of any flow" {

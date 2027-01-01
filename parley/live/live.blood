@@ -13,6 +13,68 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
     let listeners: std.sync.Mutex<u32> = std.sync.Mutex.new(0u32)
     defer close_moonshine(models)
     defer close_parakeet(parakeets)
+    defer close_speakers(speakers)
+    let replies: std.sync.Mutex<Map<u32, Replying>> = std.sync.Mutex.new(Map.new<u32, Replying>())
+    let reply_numbers: std.sync.Mutex<u32> = std.sync.Mutex.new(0u32)
+
+    fn reply_open(voice: Voice, play: bool) -> u32 fails { Failure } {
+        let handle = take_speaker(speakers, setup, voice)?
+        let id = reply_numbers.with { mut n =>
+            n += 1
+            n
+        }
+        let reply = Replying { handle: handle, key: open_voice_name(setup, voice), play: play }
+        replies.with { mut all => all.insert(id, move reply) }
+        id
+    }
+
+    fn reply_push(reply: u32, piece: str) fails { Failure } {
+        speak_more(replies, reply, .Text, piece)?
+    }
+
+    fn reply_flush(reply: u32) fails { Failure } {
+        speak_more(replies, reply, .Flush, "")?
+    }
+
+    fn reply_finish(reply: u32) fails { Failure } {
+        speak_more(replies, reply, .End, "")?
+        if reply_plays(replies, reply) {
+            while Device.playing() { std.time.sleep(std.time.millis(20)) }
+        }
+    }
+
+    fn reply_next(reply: u32) -> Option<Sound> fails { Failure } {
+        let found: Result<Option<Sound>, Failure> = replies.with { mut all =>
+            let .Some(r) = all.get_view(reply) else { return .Ok(.None) }
+            if r.play { return .Ok(.None) }
+            match try next_sound(r.handle) {
+                .Ok(sound) => .Ok(sound)
+                .Err(e) => .Err(voice_failure("the voice", e))
+            }
+        }
+        match found {
+            .Ok(sound) => sound
+            .Err(e) => fail e
+        }
+    }
+
+    // A reply that is handed back as sound is speaking while the engine still has text of it.
+    fn reply_speaking(reply: u32) -> bool {
+        let streaming: Option<bool> = replies.with { mut all =>
+            let .Some(r) = all.get_view(reply) else { return .None }
+            .Some(if r.play { false } else { parley.moonshine.Library.is_streaming(r.handle) })
+        }
+        let .Some(made) = streaming else { return false }
+        made || (reply_plays(replies, reply) && Device.playing())
+    }
+
+    fn reply_close(reply: u32) {
+        let found = replies.with { mut all => all.remove(reply) }
+        let .Some(r) = found else { return }
+        try { parley.moonshine.Library.cancel(r.handle)? } catch { _ => {} }
+        if r.play { Device.stop() }
+        give_back(speakers, r.key, r.handle)
+    }
 
     fn ears_open(how: Hearing, microphone: bool) -> u32 fails { Failure } {
         let _ = one_list(how.terms)?
@@ -229,25 +291,15 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
     fn voices(language: str) -> Vec<str> fails { Failure } { installed_voices(setup, language)? }
 
     fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound fails { Failure } {
-        if voice.sample.is_some() { fail Failure.Unsupported { what: "copied voices are not spoken yet" } }
-        let key = open_voice_name(setup, voice)
-        // The engine speaks with its default voice when it does not know a name, so the name is checked first.
-        let unopened = speakers.with { mut open => !open.contains(key) }
-        if unopened {
-            let installed = installed_voices(setup, voice.language)?
-            if !installed.is_empty() && !installed.contains(voice.name) {
-                fail Failure.NoModel { name: voice.name.clone(), fix: "choose one of: ${std.text.join(installed, ", ")}" }
-            }
-        }
+        let handle = take_speaker(speakers, setup, voice)?
         let spoken = try {
-            speakers.with { mut open =>
-                let handle = kept(mut open, key, { => parley.moonshine.Library.open_voice(voice.language, voice_options(setup, voice))? })?
-                if phonemes { parley.moonshine.Library.speak_phonemes(handle, text, [])? } else { parley.moonshine.Library.speak(handle, text, [])? }
-            }
-        } catch {
-            parley.moonshine.Error { code, message } => fail Failure.Engine { model: voice.name.clone(), code: code, message: message.clone() }
+            if phonemes { parley.moonshine.Library.speak_phonemes(handle, text, [])? } else { parley.moonshine.Library.speak(handle, text, [])? }
         }
-        Sound { samples: spoken.samples.clone(), rate: spoken.rate }
+        give_back(speakers, open_voice_name(setup, voice), handle)
+        match spoken {
+            .Ok(s) => Sound { samples: s.samples.clone(), rate: s.rate }
+            .Err(e) => fail voice_failure(voice.name, e)
+        }
     }
 
     fn play(sound: Sound) fails { Failure } { fail Failure.Unsupported { what: "this build cannot play sound yet" } }

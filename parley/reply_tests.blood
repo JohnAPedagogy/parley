@@ -1,0 +1,71 @@
+namespace parley
+
+// Notes what reaches the speech service.
+shareable service Calls {
+    fn note(what: str)
+    fn all() -> str
+}
+
+layer Calls.Kept: Calls {
+    let noted: std.sync.Mutex<str> = std.sync.Mutex.new("")
+    fn note(what: str) { noted.with { mut n =>
+        if !n.is_empty() { n.push(", ") }
+        n.push(what)
+    } }
+    fn all() -> str { noted.with { mut n => n.clone() } }
+}
+
+priv layer Speech.Noting: Speech needs { Calls } {
+    fn transcribe(sound: Sound, how: Hearing) -> Transcript fails { Failure } { fail Failure.Unsupported { what: "not in this stand-in" } }
+    fn languages() -> Vec<str> fails { Failure } { [] }
+    fn voices(language: str) -> Vec<str> fails { Failure } { [] }
+    fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound fails { Failure } { Sound { samples: [], rate: 24000 } }
+    fn play(sound: Sound) fails { Failure } {}
+    fn ears_open(how: Hearing, microphone: bool) -> u32 fails { Failure } { fail Failure.Unsupported { what: "not in this stand-in" } }
+    fn ears_feed(ears: u32, sound: Sound) fails { Failure } {}
+    fn ears_hear(ears: u32) -> Heard fails { Failure } { .Ended }
+    fn ears_spelling(ears: u32, on: bool) fails { Failure } {}
+    fn ears_terms(ears: u32, terms: Vec<str>, about: str) fails { Failure } {}
+    fn ears_mute(ears: u32, on: bool) {}
+    fn ears_finish(ears: u32) fails { Failure } {}
+    fn ears_close(ears: u32) {}
+    fn reply_open(voice: Voice, play: bool) -> u32 fails { Failure } {
+        Calls.note("open")
+        1
+    }
+    fn reply_push(reply: u32, piece: str) fails { Failure } { Calls.note("push $piece") }
+    fn reply_flush(reply: u32) fails { Failure } { Calls.note("flush") }
+    fn reply_finish(reply: u32) fails { Failure } { Calls.note("finish") }
+    fn reply_next(reply: u32) -> Option<Sound> fails { Failure } { .None }
+    fn reply_speaking(reply: u32) -> bool { false }
+    fn reply_close(reply: u32) { Calls.note("close") }
+}
+
+// Speaks pieces as they come, as a program does with a model that writes an answer. `breaks` stands for a source
+// that fails after its pieces.
+priv fn speak_all(pieces: Vec<str>, breaks: bool) needs { Speech } fails { Failure } {
+    let reply = Reply.open()?
+    defer Reply.close(move reply)
+    for piece in pieces { reply.push(piece)? }
+    if breaks { fail Failure.Unsupported { what: "the source broke" } }
+    reply.finish()?
+}
+
+test "say stream pushes text into the synthesizer, and empty pieces are not passed on" {
+    provide { Calls.Kept } { provide { Speech.Noting } {
+        speak_all(["The answer ", "", "is forty two."], false)?
+        assert Calls.all() == "open, push The answer , push is forty two., finish, close"
+    } }
+}
+
+test "a streamed reply is closed even when the producer fails" {
+    provide { Calls.Kept } { provide { Speech.Noting } {
+        let what = try { speak_all(["This much arrived"], true)?
+            "" } catch {
+            Failure.Unsupported { what } => what.clone()
+            e => ""
+        }
+        assert what == "the source broke"
+        assert Calls.all() == "open, push This much arrived, close"
+    } }
+}

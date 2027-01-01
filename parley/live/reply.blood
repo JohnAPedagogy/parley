@@ -1,0 +1,110 @@
+namespace parley
+
+// A reply has a voice of its own for as long as it is open, because the engine speaks one text at a time.
+
+struct Replying {
+    handle: i32
+    key: str
+    play: bool
+    ended: bool = false
+}
+
+priv fn voice_failure(name: str, error: parley.moonshine.Error) -> Failure {
+    Failure.Engine { model: name.clone(), code: error.code, message: error.message.clone() }
+}
+
+// An open voice that nobody is using, taken out of `open`. A new one is opened if there is none.
+priv fn take_speaker(speakers: std.sync.Mutex<Map<str, i32>>, setup: Setup, voice: Voice) -> i32 needs { parley.moonshine.Library } fails { Failure } {
+    if voice.sample.is_some() { fail Failure.Unsupported { what: "copied voices are not spoken yet" } }
+    let key = open_voice_name(setup, voice)
+    // The engine speaks with its default voice when it does not know a name, so the name is checked first.
+    let unopened = speakers.with { mut open => !open.contains(key) }
+    if unopened {
+        let installed = installed_voices(setup, voice.language)?
+        if !installed.is_empty() && !installed.contains(voice.name) {
+            fail Failure.NoModel { name: voice.name.clone(), fix: "choose one of: ${std.text.join(installed, ", ")}" }
+        }
+    }
+    let taken = speakers.with { mut open =>
+        try {
+            let handle = kept(mut open, key, { => parley.moonshine.Library.open_voice(voice.language, voice_options(setup, voice))? })?
+            let _ = open.remove(key)
+            handle
+        }
+    }
+    match taken {
+        .Ok(handle) => handle
+        .Err(e) => fail voice_failure(voice.name, e)
+    }
+}
+
+// Puts a voice back for the next use. One idle voice of a kind is enough.
+priv fn give_back(speakers: std.sync.Mutex<Map<str, i32>>, key: str, handle: i32) needs { parley.moonshine.Library } {
+    let spare = speakers.with { mut open =>
+        if open.contains(key) { return true }
+        open.insert(key.clone(), handle)
+        false
+    }
+    if spare { parley.moonshine.Library.close_voice(handle) }
+}
+
+priv fn close_speakers(speakers: std.sync.Mutex<Map<str, i32>>) needs { parley.moonshine.Library } {
+    speakers.with { mut open =>
+        for key in open.keys_view() { parley.moonshine.Library.close_voice(open.lookup(key) ?? -1) }
+    }
+}
+
+// The next piece of sound that the text so far gives.
+priv fn next_sound(handle: i32) -> Option<Sound> needs { parley.moonshine.Library } fails { parley.moonshine.Error } {
+    match parley.moonshine.Library.next_chunk(handle)? {
+        .Chunk { sound, text, utterance, last } => .Some(Sound { samples: sound.samples.clone(), rate: sound.rate })
+        _ => .None
+    }
+}
+
+priv fn reply_plays(replies: std.sync.Mutex<Map<u32, Replying>>, reply: u32) -> bool {
+    replies.with { mut all =>
+        if all.get_view(reply) is .Some(r) { return r.play }
+        false
+    }
+}
+
+enum More {
+    Text
+    Flush
+    End
+}
+
+// Gives the engine more, and plays what is ready when the reply is a played one.
+priv fn speak_more(replies: std.sync.Mutex<Map<u32, Replying>>, reply: u32, what: More, piece: str) needs { parley.moonshine.Library, Device } fails { Failure } {
+    let done: Result<(), Failure> = replies.with { mut all =>
+        let .Some(r) = all.get_view(reply) else { return .Ok(()) }
+        let handle = r.handle
+        let play = r.play
+        let told = try {
+            match what {
+                .Text => parley.moonshine.Library.push_text(handle, piece)?
+                .Flush => parley.moonshine.Library.flush(handle)?
+                .End => parley.moonshine.Library.end_input(handle)?
+            }
+        }
+        if told is .Err(e) { return .Err(voice_failure("the voice", e.clone())) }
+        if !play { return .Ok(()) }
+        loop () {
+            match try next_sound(handle) {
+                .Ok(.Some(sound)) => {
+                    let played = try Device.play(sound)
+                    if played is .Err(e) { return .Err(e.clone()) }
+                }
+                .Ok(_) => break
+                .Err(e) => return .Err(voice_failure("the voice", e))
+            }
+            continue()
+        }
+        .Ok(())
+    }
+    match done {
+        .Ok(_) => {}
+        .Err(e) => fail e
+    }
+}

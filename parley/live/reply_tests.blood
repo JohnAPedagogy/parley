@@ -1,0 +1,120 @@
+namespace parley
+
+// With the real voice.
+
+// How many samples one sentence of "Hello there." or longer gives at least.
+const WORD: u64 = 4000
+
+// Takes every piece of sound that is ready.
+priv fn ready(reply: Reply) -> Vec<u64> needs { Speech } fails { Failure } {
+    let sizes: Vec<u64> = []
+    loop () {
+        let .Some(sound) = reply.next_sound()? else { break }
+        assert sound.rate == 24000
+        sizes.push(sound.samples.len())
+        continue()
+    }
+    sizes
+}
+
+priv fn total(sizes: Vec<u64>) -> u64 {
+    let all: u64 = 0
+    for n in sizes { all += n }
+    all
+}
+
+// A loudspeaker that counts what it is given, and stays busy for a few questions.
+shareable service Played {
+    fn took(samples: u64)
+    fn samples() -> u64
+    fn busy() -> bool
+    fn stopped()
+}
+
+layer Played.Counted: Played {
+    let state: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new([0u64, 0u64])
+    fn took(samples: u64) { state.with { mut s =>
+        s[0] += samples
+        s[1] = 3
+    } }
+    fn samples() -> u64 { state.with { mut s => s[0] } }
+    fn busy() -> bool { state.with { mut s =>
+        let busy = s[1] > 0
+        if busy { s[1] -= 1 }
+        busy
+    } }
+    fn stopped() { state.with { mut s => s[1] = 0 } }
+}
+
+layer Device.Counting: Device needs { Played } {
+    fn microphones() -> Vec<str> { [] }
+    fn loudspeakers() -> Vec<str> { ["counting"] }
+    fn cancels_echo() -> bool { false }
+    fn listen(on: bool) {}
+    fn read() -> Sound fails { Failure } { fail Failure.Ended }
+    fn play(sound: Sound) { Played.took(sound.samples.len()) }
+    fn playing() -> bool { Played.busy() }
+    fn stop() { Played.stopped() }
+}
+
+@tag("models") @timeout(ms: 900000)
+test "pushed text is held until a sentence is complete, and pieces are joined" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let reply = Reply.open(Voice {}, false)?
+        defer Reply.close(move reply)
+        reply.push("Hello ")?
+        assert ready(reply)?.is_empty()
+        // A voice of its own is opened for other speech while the reply is open.
+        assert !synthesize("Busy.")?.samples.is_empty()
+        reply.push("there. And then")?
+        assert reply.is_speaking()
+        assert total(ready(reply)?) > WORD
+        assert ready(reply)?.is_empty()
+        reply.flush()?
+        assert total(ready(reply)?) > 0
+        reply.finish()?
+        assert ready(reply)?.is_empty()
+        assert !reply.is_speaking()
+    } } } }
+}
+
+@tag("models") @timeout(ms: 900000)
+test "a whole reply gives the same audio as synthesize, and a reply after a cancelled one is spoken in full" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let at_once = synthesize("Hello there.")?.samples.len()
+        let dropped = Reply.open(Voice {}, false)?
+        defer Reply.close(move dropped)
+        dropped.push("Forget this. And this.")?
+        let whole = Reply.open(Voice {}, false)?
+        defer Reply.close(move whole)
+        whole.push("Hello there.")?
+        whole.finish()?
+        let streamed = total(ready(whole)?)
+        // Streaming may cut a sentence into parts, each with its own edges of silence.
+        assert streamed * 10 >= at_once * 7 && streamed * 10 <= at_once * 13
+    } } } }
+}
+
+// Starts a reply and leaves it before it is finished.
+priv fn begin_and_leave() needs { Speech } fails { Failure } {
+    let first = Reply.open()?
+    defer Reply.close(move first)
+    first.push("London is wet. It rains often.")?
+    assert first.is_speaking()
+}
+
+@tag("models") @timeout(ms: 900000)
+test "a played reply is spoken as it comes, and closing it stops the sound" {
+    provide { std.sys.Host } { provide { Sys } { provide { Played.Counted } { provide { Device.Counting, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        begin_and_leave()?
+        assert !Played.busy()
+        let before = Played.samples()
+        assert before > WORD
+        let again = Reply.open()?
+        defer Reply.close(move again)
+        for piece in ["Bring", " a coat", ". Hello again."] { again.push(piece)? }
+        again.finish()?
+        assert Played.samples() > before + WORD
+        assert !again.is_speaking()
+    } } } } }
+}
