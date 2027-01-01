@@ -1,0 +1,7 @@
+/// A spoken interview on top of parley, for the interviewer sample.
+Package {
+    name: "interview"
+    caps: [.Fs, .Env, .Clock, .Process]
+    test_caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Random, .Net, .Scheduler]
+    deps: [Dep { name: "parley", allow_ffi: true, caps: [.Fs, .Env, .Clock] }]
+}

@@ -1,0 +1,95 @@
+namespace interview
+
+priv fn two() -> Vec<str> { ["What do you do?", "What was hard?"] }
+
+priv fn plan() -> Plan { Plan { about: "Platform engineer." } }
+
+test "a two question interview gives two exchanges and is complete" {
+    provide { parley.Speech.Scripted(["I run clusters.", "Upgrades."]), Mind.Fixed(two(), "Goodbye."), std.Log.Null } {
+        let record = run(plan())?
+        assert record.exchanges.len() == 2
+        assert record.sounds.len() == 2
+        assert record.exchanges[0].question == "What do you do?"
+        assert record.exchanges[0].answer == "I run clusters."
+        assert record.exchanges[1].answer == "Upgrades."
+        assert "${record.ending}" == "Ending.Complete"
+    }
+}
+
+test "a request to repeat asks the question again" {
+    provide { parley.Speech.Scripted(["Could you repeat the question?", "I run clusters."]), Mind.Fixed(["What do you do?"], "Goodbye."), std.Log.Null } {
+        let record = run(plan())?
+        assert record.exchanges.len() == 1
+        assert record.exchanges[0].answer == "I run clusters."
+    }
+}
+
+test "three silences record an empty answer and the interview goes on" {
+    provide { parley.Speech.Scripted([]), Mind.Fixed(two(), "Goodbye."), std.Log.Null } {
+        let record = run(plan())?
+        assert record.exchanges.len() == 2
+        assert record.exchanges[0].answer == ""
+        assert record.exchanges[1].answer == ""
+    }
+}
+
+test "a confirmed request to stop ends the interview" {
+    provide { parley.Speech.Scripted(["I run clusters.", "Please end the interview.", "yes"]), Mind.Fixed(two(), "Goodbye."), std.Log.Null } {
+        let record = run(plan())?
+        assert "${record.ending}" == "Ending.Stopped"
+        assert record.exchanges.len() == 1
+    }
+}
+
+test "a request to stop that is taken back asks the question again" {
+    provide { parley.Speech.Scripted(["Please end the interview.", "no", "I run clusters."]), Mind.Fixed(["What do you do?"], "Goodbye."), std.Log.Null } {
+        let record = run(plan())?
+        assert "${record.ending}" == "Ending.Complete"
+        assert record.exchanges.len() == 1
+        assert record.exchanges[0].answer == "I run clusters."
+    }
+}
+
+// Asks one question, and then cannot go on.
+layer Mind.Failing: Mind {
+    fn next(about: str, language: str, so_far: Vec<Exchange>) -> Step fails { NoStep } {
+        if !so_far.is_empty() { fail NoStep { why: "the model cannot be reached" } }
+        Step.Ask { question: "What do you do?" }
+    }
+}
+
+test "a Mind that fails keeps the answers" {
+    provide { parley.Speech.Scripted(["I run clusters."]), Mind.Failing, std.Log.Null } {
+        let record = run(plan())?
+        assert record.exchanges.len() == 1
+        assert "${record.ending}".contains("the model cannot be reached")
+    }
+}
+
+test "late words join the previous answer" {
+    provide { parley.Speech.Scripted(["I run clusters.", "And storage."]), std.Log.Null } {
+        let session = Session.start(plan())?
+        defer Session.close(move session)
+        assert session.ask("What do you do?")? == "I run clusters."
+        // The stand-in speaker goes on at the third look after an answer.
+        assert !session.more()?
+        session.say("One moment.")?
+        assert session.more()?
+        let so_far = session.so_far()
+        assert so_far.len() == 1
+        assert so_far[0].answer == "I run clusters. And storage."
+        assert !session.more()?
+    }
+}
+
+test "a second save to the same folder keeps the first" {
+    provide { std.sys.MemFs() } {
+        provide { parley.Speech.Scripted(["I run clusters."]), Mind.Fixed(["What do you do?"], "Goodbye."), std.Log.Null } {
+            let record = run(plan())?
+            record.save("interviews/ada")?
+            record.save("interviews/ada")?
+            assert std.sys.Fs.read_text("interviews/ada/transcript.txt")?.contains("What do you do?")
+            assert std.sys.Fs.exists("interviews/ada-2/transcript.txt")?
+        }
+    }
+}

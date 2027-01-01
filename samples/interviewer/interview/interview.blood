@@ -1,0 +1,274 @@
+namespace interview
+
+/// What the interview is about, and how to talk to the candidate.
+pub struct Plan {
+    /// The job description. It helps the library to hear the names in it, and `Mind` to choose questions.
+    pub about: str
+    pub language: str = "en"
+    pub voice: parley.Voice = parley.Voice {}
+    /// Let the candidate talk over the assistant. Needs echo cancellation.
+    pub interrupt: bool = true
+    /// What the wrapper itself says and listens for. Change it together with `language`.
+    pub wording: Wording = Wording {}
+}
+
+/// The wrapper's own words, and what it understands without a language model.
+pub struct Wording {
+    /// Ways to ask for the question again.
+    pub repeat: Vec<str> = ["Could you repeat the question?", "Can you say that again?", "I did not hear you."]
+    /// Ways to ask for the end of the interview.
+    pub stop: Vec<str> = ["I want to stop the interview.", "Please end the interview."]
+    /// Asked before the interview ends, and the answers to it.
+    pub sure: str = "Would you like to end the interview?"
+    pub yes: Vec<str> = ["yes", "yeah", "yes, please", "that's right", "correct", "sure"]
+    pub no: Vec<str> = ["no", "nope", "not yet", "let's go on", "carry on"]
+    pub sorry: str = "Sorry, I didn't catch that."
+    pub goodbye: str = "Thank you for your time. The interview ends here."
+}
+
+/// One question and its answer. An empty answer means that the candidate said nothing.
+@derive(std.Json)
+pub struct Exchange {
+    pub question: str
+    pub answer: str
+}
+
+/// How an interview ended.
+@derive(Show)
+pub enum Ending {
+    Complete
+    /// The candidate asked to stop, and confirmed it.
+    Stopped
+    /// The sound ended, for example because the candidate hung up.
+    LineLost
+    Broken { why: str }
+}
+
+/// What is left of an interview. There is one sound for each exchange, in the same order.
+pub struct Record {
+    pub exchanges: Vec<Exchange>
+    pub sounds: Vec<parley.Sound>
+    pub ending: Ending
+    pub language: str
+}
+
+/// What to do next.
+pub enum Step {
+    Ask { question: str }
+    Close { words: str }
+}
+
+/// Why `Mind` has no next step.
+@derive(Show)
+pub struct NoStep { pub why: str }
+
+/// The understanding. The program supplies it. It receives text only, never sound.
+pub service Mind {
+    fn next(about: str, language: str, so_far: Vec<Exchange>) -> Step fails { NoStep }
+}
+
+/// Asks prepared questions, one after another, and then closes. No language model is needed.
+pub layer Mind.Fixed(move questions: Vec<str>, move closing: str): Mind {
+    fn next(about: str, language: str, so_far: Vec<Exchange>) -> Step fails { NoStep } {
+        if so_far.len() < questions.len() { return Step.Ask { question: questions[so_far.len()].clone() } }
+        Step.Close { words: closing.clone() }
+    }
+}
+
+// How often a question is asked before an empty answer is recorded.
+const TRIES: u32 = 3
+
+/// An interview that is going on. It must be closed, which releases the microphone.
+pub linear struct Session {
+    priv talk: parley.Talk
+    priv exchanges: Vec<Exchange>
+    priv sounds: Vec<parley.Sound>
+    priv language: str
+    priv wording: Wording
+}
+
+/// Opens the microphone and the voice.
+pub fn Session.start(plan: Plan) -> Session needs { parley.Speech, std.Log } fails { parley.Failure } {
+    let manner = parley.Manner {
+        hearing: parley.Hearing { language: plan.language.clone(), about: plan.about.clone() },
+        voice: plan.voice.clone(),
+        interrupt: plan.interrupt,
+        sorry: plan.wording.sorry.clone(),
+        yes: plan.wording.yes.clone(),
+        no: plan.wording.no.clone(),
+    }
+    let talk = parley.Talk.open(move manner)?
+    Session { talk: move talk, exchanges: [], sounds: [], language: plan.language.clone(), wording: plan.wording.clone() }
+}
+
+/// Says something that needs no answer.
+pub fn Session.say(mut s: Session, text: str) needs { parley.Speech, std.Log } fails { parley.Failure } {
+    s.talk.say(text)?
+}
+
+// The text as it is compared: small letters, no punctuation.
+priv fn plain(text: str) -> str {
+    let out = std.text.ascii_lower_str(text)
+    for mark in [".", ",", "!", "?"] { out = out.replace(mark, "") }
+    out.trim().clone()
+}
+
+// Whether the text is one of the phrases, in words or in meaning. Without the model for meaning, only words count.
+priv fn one_of(text: str, phrases: Vec<str>) -> bool needs { parley.Speech, std.Log } fails { parley.Failure } {
+    let said = plain(text)
+    for phrase in phrases { if said == plain(phrase) { return true } }
+    try { parley.closest(text, phrases)?.score >= 0.7 } catch {
+        parley.Failure.NoModel { name, fix } => false
+        e => fail e.clone()
+    }
+}
+
+// Fails with `Stopped` if the candidate asks to stop, and says that this is meant.
+priv fn wants_to_stop(mut s: Session, text: str) -> bool needs { parley.Speech, std.Log } fails { parley.Failure } {
+    if !one_of(text, s.wording.stop)? { return false }
+    let sure = try { s.talk.confirm(s.wording.sure)? } catch {
+        parley.Failure.NotUnderstood { heard } => false
+        e => fail e.clone()
+    }
+    if sure { fail parley.Failure.Stopped { phrase: text.clone() } }
+    true
+}
+
+/// Asks, and returns the answer as text. Fails with `Stopped` when the candidate ends the interview.
+pub fn Session.ask(mut s: Session, question: str) -> str needs { parley.Speech, std.Log } fails { parley.Failure } {
+    let text = ""
+    let sound = parley.Sound { samples: [] }
+    for attempt in 0..TRIES {
+        let answer = s.talk.ask(question)?
+        if answer.text.is_empty() { continue }
+        if wants_to_stop(mut s, answer.text)? { continue }
+        if one_of(answer.text, s.wording.repeat)? { continue }
+        text = answer.text.clone()
+        sound = answer.sound.clone()
+        break
+    }
+    s.exchanges.push(Exchange { question: question.clone(), answer: text.clone() })
+    s.sounds.push(move sound)
+    text
+}
+
+/// Adds late words to the last answer, and tells whether there were any.
+pub fn Session.more(mut s: Session) -> bool needs { parley.Speech, std.Log } fails { parley.Failure } {
+    let late = s.talk.more()?
+    if late.text.is_empty() || s.exchanges.is_empty() { return false }
+    if wants_to_stop(mut s, late.text)? || one_of(late.text, s.wording.repeat)? { return false }
+    let exchange = s.exchanges.pop() catch { NotFound {} => return false }
+    let sound = s.sounds.pop() catch { NotFound {} => return false }
+    let answer = exchange.answer.clone()
+    if !answer.is_empty() { answer.push(" ") }
+    answer.push(late.text)
+    let samples = sound.samples.clone()
+    for x in late.sound.samples { samples.push(x) }
+    s.exchanges.push(Exchange { question: exchange.question.clone(), answer: move answer })
+    s.sounds.push(parley.Sound { samples: move samples, rate: late.sound.rate })
+    true
+}
+
+/// The questions and answers up to now.
+pub fn Session.so_far(s: Session) -> Vec<Exchange> { s.exchanges.clone() }
+
+/// What there is of the interview, with the sound of each answer.
+pub fn Session.record(s: Session, move ending: Ending) -> Record {
+    Record { exchanges: s.exchanges.clone(), sounds: s.sounds.clone(), ending: move ending, language: s.language.clone() }
+}
+
+/// Ends the interview and releases the microphone.
+pub fn Session.close(move s: Session) needs { parley.Speech } {
+    let Session { talk, exchanges, sounds, language, wording } = s
+    parley.Talk.close(move talk)
+}
+
+// Takes the interview from one step to the next, up to the closing words, and tells how it ended.
+priv fn lead(mut s: Session, about: str, move first: Step) -> Ending needs { parley.Speech, Mind, std.Log } fails { parley.Failure } {
+    let step = move first
+    loop () {
+        match step {
+            .Close { words } => {
+                s.say(if words.is_empty() { s.wording.goodbye.clone() } else { words.clone() })?
+                return Ending.Complete
+            }
+            .Ask { question } => {
+                let _ = s.ask(question)?
+                let next = try Mind.next(about, s.language, s.so_far())
+                // If the candidate went on talking meanwhile, the choice is made again with what was added.
+                while s.more()? { next = try Mind.next(about, s.language, s.so_far()) }
+                match next {
+                    .Ok(chosen) => step = chosen
+                    .Err(e) => return Ending.Broken { why: e.why.clone() }
+                }
+            }
+        }
+        continue()
+    }
+    Ending.Complete
+}
+
+// Says goodbye after a stop. The interview is over, so a failure here changes nothing.
+priv fn part(mut s: Session) needs { parley.Speech, std.Log } {
+    try { s.say(s.wording.goodbye.clone())? } catch { _ => {} }
+}
+
+/// Holds a whole interview. Once it has started, what was said is always returned.
+pub fn run(plan: Plan) -> Record needs { parley.Speech, Mind, std.Log } fails { parley.Failure, NoStep } {
+    let first = Mind.next(plan.about, plan.language, [])?
+    let session = Session.start(plan)?
+    defer Session.close(move session)
+    let ending = try { lead(mut session, plan.about, move first)? } catch {
+        parley.Failure.Stopped { phrase } => {
+            part(mut session)
+            Ending.Stopped
+        }
+        parley.Failure.Ended => Ending.LineLost
+        e => Ending.Broken { why: "${e}" }
+    }
+    session.record(move ending)
+}
+
+// The model that listens again with care. Parakeet does not have every language.
+priv fn careful_hearing(language: str) -> parley.Hearing { parley.Hearing { language: language.clone() } }
+
+/// The questions and answers, with each answer transcribed again with care.
+pub fn Record.careful(r: Record) -> Vec<Exchange> needs { parley.Speech } fails { parley.Failure } {
+    let out: Vec<Exchange> = []
+    for i in 0..r.exchanges.len() {
+        let answer = r.exchanges[i].answer.clone()
+        if !answer.is_empty() && i < r.sounds.len() {
+            let again = parley.transcribe(r.sounds[i], careful_hearing(r.language))?.text()
+            if !again.is_empty() { answer = move again }
+        }
+        out.push(Exchange { question: r.exchanges[i].question.clone(), answer: move answer })
+    }
+    out
+}
+
+// The folder, or one beside it if an interview is already there.
+priv fn free_folder(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let name = folder.clone()
+    let n: u64 = 1
+    while std.sys.Fs.exists("$name/transcript.txt")? {
+        n += 1
+        name = "$folder-$n"
+    }
+    name
+}
+
+/// Writes each answer as a WAV file, and the careful transcript as text. An interview that is already in the folder
+/// is kept.
+pub fn Record.save(r: Record, folder: str) needs { parley.Speech, std.sys.Fs } fails { parley.Failure, std.sys.IoError } {
+    let into = free_folder(folder)?
+    std.sys.Fs.make_dir_all(into)?
+    for i in 0..r.sounds.len() {
+        if !r.sounds[i].samples.is_empty() { r.sounds[i].write("$into/answer-${i + 1}.wav")? }
+    }
+    // The answers are on disk before the transcription, so a failure there loses no sound.
+    let text = "Ending: ${r.ending}\n"
+    for exchange in r.careful()? {
+        text.push("\nQ: ${exchange.question}\nA: ${exchange.answer}\n")
+    }
+    std.sys.write_text("$into/transcript.txt", text)?
+}

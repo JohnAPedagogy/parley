@@ -3,8 +3,8 @@ namespace parley
 /// For tests. Transcribing returns these lines, one for each second, whatever the sound is. A listener hears them
 /// one at a time, and then only silence.
 pub layer Speech.Scripted(move script: Vec<str>): Speech {
-    // How many times the listeners have been asked.
-    let heard: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    // How often the listeners have been asked, how often since the last line, and how many lines were given.
+    let heard: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new([0u64, 0u64, 0u64])
     fn transcribe(sound: Sound, how: Hearing) -> Transcript {
         let lines: Vec<Line> = []
         for i in 0..script.len() {
@@ -22,16 +22,18 @@ pub layer Speech.Scripted(move script: Vec<str>): Speech {
     fn echo_cancelled() -> bool { true }
     fn ears_open(how: Hearing, microphone: bool) -> u32 { 1 }
     fn ears_feed(ears: u32, sound: Sound) {}
-    // Every other call gives the next line, and the calls between give a second of silence. So a line is "said"
-    // only when someone is waiting for it.
+    // A line is "said" at the third look after the one before it, and each look before that hears a second of
+    // silence. So a program that only glances for late words does not use up the script.
     fn ears_hear(ears: u32) -> Heard {
-        let calls = heard.with { mut n =>
-            n += 1
-            n
+        let (at, line) = heard.with { mut h =>
+            h[0] += 1
+            h[1] += 1
+            if h[1] < 3 || h[2] >= script.len() { return (h[0].to_f64(), 0u64) }
+            h[1] = 0
+            h[2] += 1
+            (h[0].to_f64(), h[2])
         }
-        let at = calls.to_f64()
-        let line = calls / 2
-        if calls % 2 != 0 || line > script.len() { return Heard.Waiting { at: at } }
+        if line == 0 { return Heard.Waiting { at: at } }
         let sound = Sound { samples: [], rate: 16000 }
         Heard.Finished { line: Line { text: script[line - 1].clone(), start: at - 1.0, end: at, speaker: 1, sound: move sound } }
     }
