@@ -13,6 +13,7 @@ struct Seen {
     say: Vec<u64> = []
     words: Vec<str> = []
     done: Vec<bool> = []
+    meant: u64 = 0
     /// The speaker, from 0, that the next pass says has changed.
     relabel: Option<u32> = .None
 }
@@ -36,6 +37,8 @@ shareable service Probe {
     fn passed(flags: u32) -> Vec<parley.moonshine.Line>
     fn will_say(ids: Vec<u64>, words: Vec<str>, done: Vec<bool>)
     fn loads() -> u64
+    fn mean()
+    fn meanings() -> u64
     fn will_relabel(speaker: u32)
     fn folder() -> str
     fn arch() -> u32
@@ -75,6 +78,8 @@ layer Probe.Kept: Probe {
         }
     }
     fn will_relabel(speaker: u32) { seen.with { mut s => s.relabel = .Some(speaker) } }
+    fn mean() { seen.with { mut s => s.meant += 1 } }
+    fn meanings() -> u64 { seen.with { mut s => s.meant } }
     fn loads() -> u64 { seen.with { mut s => s.loads.len() } }
     fn folder() -> str { seen.with { mut s => if s.loads.is_empty() { "" } else { s.loads[0].clone() } } }
     fn arch() -> u32 { seen.with { mut s => s.arch } }
@@ -101,7 +106,10 @@ layer parley.moonshine.Library.Fake: parley.moonshine.Library needs { Probe } {
     fn transcribe(model: i32, samples: [f32], rate: u32, flags: u32) -> Vec<parley.moonshine.Line> { [] }
     fn open_meaning(folder: str, variant: str) -> i32 { -1 }
     fn close_meaning(model: i32) {}
-    fn meaning(model: i32, text: str) -> Vec<f32> { [] }
+    fn meaning(model: i32, text: str) -> Vec<f32> {
+        Probe.mean()
+        [1.0, 0.0]
+    }
     fn open_voice(language: str, options: Vec<parley.moonshine.Pair>) -> i32 { -1 }
     fn open_voice_from_clip(language: str, clip: [f32], options: Vec<parley.moonshine.Pair>) -> i32 { -1 }
     fn close_voice(voice: i32) {}

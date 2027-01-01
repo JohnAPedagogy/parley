@@ -21,6 +21,7 @@ priv layer Speech.Noting: Speech needs { Calls } {
     fn voices(language: str) -> Vec<str> fails { Failure } { [] }
     fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound fails { Failure } { Sound { samples: [], rate: 24000 } }
     fn play(sound: Sound) fails { Failure } {}
+    fn meaning(text: str) -> Vec<f32> fails { Failure } { [] }
     fn ears_open(how: Hearing, microphone: bool) -> u32 fails { Failure } { fail Failure.Unsupported { what: "not in this stand-in" } }
     fn ears_feed(ears: u32, sound: Sound) fails { Failure } {}
     fn ears_hear(ears: u32) -> Heard fails { Failure } { .Ended }

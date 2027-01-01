@@ -17,6 +17,7 @@ pub layer Speech.Scripted(move script: Vec<str>): Speech {
     // A tenth of a second of silence for any text.
     fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound { Sound { samples: Vec.filled(2400, 0.0), rate: 24000 } }
     fn play(sound: Sound) {}
+    fn meaning(text: str) -> Vec<f32> { word_counts(text) }
     fn ears_open(how: Hearing, microphone: bool) -> u32 { 1 }
     fn ears_feed(ears: u32, sound: Sound) {}
     fn ears_hear(ears: u32) -> Heard {
@@ -41,4 +42,19 @@ pub layer Speech.Scripted(move script: Vec<str>): Speech {
     fn reply_next(reply: u32) -> Option<Sound> { .None }
     fn reply_speaking(reply: u32) -> bool { false }
     fn reply_close(reply: u32) {}
+}
+
+// A stand-in for meaning: which words a text has, each counted in one of 64 places.
+priv fn word_counts(text: str) -> Vec<f32> {
+    let counts: Vec<f32> = Vec.filled(64, 0.0)
+    for word in std.text.ascii_lower_str(text).split(" ") {
+        let sum: u64 = 2166136261
+        for i in 0..word.len() {
+            let b = word.byte(i)
+            // Punctuation does not tell words apart.
+            if b >= 'a' && b <= 'z' || b >= '0' && b <= '9' { sum = (sum * 16777619 + b.to_u64()) % 4294967291 }
+        }
+        if !word.is_empty() { counts[sum % 64] += 1.0 }
+    }
+    counts
 }

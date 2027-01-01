@@ -14,6 +14,11 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
     defer close_moonshine(models)
     defer close_parakeet(parakeets)
     defer close_speakers(speakers)
+    let meanings: std.sync.Mutex<Meanings> = std.sync.Mutex.new(Meanings {})
+    defer close_meaning_model(meanings)
+
+    fn meaning(text: str) -> Vec<f32> fails { Failure } { meaning_of(meanings, setup, text)? }
+
     let replies: std.sync.Mutex<Map<u32, Replying>> = std.sync.Mutex.new(Map.new<u32, Replying>())
     let reply_numbers: std.sync.Mutex<u32> = std.sync.Mutex.new(0u32)
 

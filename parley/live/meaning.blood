@@ -1,0 +1,36 @@
+namespace parley
+
+// Matching by meaning, with Moonshine's model for text.
+
+const MEANING_MODEL: str = "embeddinggemma-300m"
+
+// The open model, and what has been worked out with it.
+struct Meanings {
+    model: Option<i32> = .None
+    known: Map<str, Vec<f32>> = Map.new<str, Vec<f32>>()
+}
+
+priv fn meaning_of(meanings: std.sync.Mutex<Meanings>, setup: Setup, text: str) -> Vec<f32> needs { parley.moonshine.Library, std.sys.Fs } fails { Failure } {
+    let known = meanings.with { mut m => m.known.get_cloned(text) }
+    if known is .Some(found) { return found.clone() }
+    let folder = if setup.meaning_model.is_empty() { "${setup.models}/moonshine/download.moonshine.ai/model/$MEANING_MODEL" } else { setup.meaning_model.clone() }
+    let here = std.sys.Fs.exists(folder) catch { _ => false }
+    if !here { fail Failure.NoModel { name: MEANING_MODEL.clone(), fix: "download the model to $folder" } }
+    let found: Result<Vec<f32>, parley.moonshine.Error> = meanings.with { mut m =>
+        try {
+            let handle = m.model ?? parley.moonshine.Library.open_meaning(folder, "q4")?
+            m.model = .Some(handle)
+            let numbers = parley.moonshine.Library.meaning(handle, text)?
+            m.known.insert(text.clone(), numbers.clone())
+            numbers
+        }
+    }
+    match found {
+        .Ok(numbers) => numbers.clone()
+        .Err(e) => fail Failure.Engine { model: MEANING_MODEL.clone(), code: e.code, message: e.message.clone() }
+    }
+}
+
+priv fn close_meaning_model(meanings: std.sync.Mutex<Meanings>) needs { parley.moonshine.Library } {
+    meanings.with { mut m => if m.model is .Some(handle) { parley.moonshine.Library.close_meaning(handle) } }
+}

@@ -1,0 +1,135 @@
+namespace parley
+
+/// The best option, and how near it is in meaning: 1 is the same, 0 is unrelated.
+@derive(Copy)
+pub struct Match {
+    pub at: u64
+    pub score: f64
+}
+
+/// A place where two transcripts of the same sound differ: the words of each, and the time in seconds.
+pub struct Difference {
+    pub first: str
+    pub second: str
+    pub at: f64
+}
+
+/// Numbers that stand for the meaning of a text. Keep them to search many texts quickly.
+pub fn meaning(text: str) -> Vec<f32> needs { Speech } fails { Failure } { Speech.meaning(text)? }
+
+/// How near two meanings are: 1 is the same, 0 is unrelated.
+pub fn nearness(a: Vec<f32>, b: Vec<f32>) -> f64 {
+    if a.len() != b.len() { return 0.0 }
+    let both = 0.0
+    let one = 0.0
+    let other = 0.0
+    for i in 0..a.len() {
+        let x = std.f32.to_f64(a[i])
+        let y = std.f32.to_f64(b[i])
+        both += x * y
+        one += x * x
+        other += y * y
+    }
+    if one == 0.0 || other == 0.0 { return 0.0 }
+    both / std.f64.sqrt(one * other)
+}
+
+/// The option nearest in meaning, with its score.
+pub fn closest(text: str, options: Vec<str>) -> Match needs { Speech } fails { Failure } {
+    if options.is_empty() { fail Failure.Unsupported { what: "there is nothing to choose from" } }
+    let wanted = meaning(text)?
+    let best = Match { at: 0, score: -2.0 }
+    for i in 0..options.len() {
+        let score = nearness(wanted, meaning(options[i])?)
+        if score > best.score { best = Match { at: i, score: score } }
+    }
+    best
+}
+
+/// The line nearest in meaning to a question.
+pub fn Transcript.find(t: Transcript, question: str) -> Line needs { Speech } fails { Failure } {
+    let found = closest(question, t.lines.map { l => l.text.clone() })?
+    t.lines[found.at].clone()
+}
+
+// One word of a transcript: as written, as compared, and when.
+struct Token {
+    text: str
+    plain: str
+    at: f64
+}
+
+priv fn plain(word: str) -> str {
+    let out = std.text.ascii_lower_str(word)
+    for mark in [".", ",", "!", "?", ";", ":", "\"", "(", ")"] { out = out.replace(mark, "") }
+    out
+}
+
+priv fn tokens(t: Transcript) -> Vec<Token> {
+    let all: Vec<Token> = []
+    for line in t.lines {
+        if line.words.is_empty() {
+            for w in line.text.split(" ") {
+                if !w.is_empty() { all.push(Token { text: w.clone(), plain: plain(w), at: line.start }) }
+            }
+        } else {
+            for w in line.words { all.push(Token { text: w.text.clone(), plain: plain(w.text), at: w.start }) }
+        }
+    }
+    all
+}
+
+/// The places where two transcripts differ. Case and punctuation do not count.
+pub fn differences(a: Transcript, b: Transcript) -> Vec<Difference> {
+    let one = tokens(a)
+    let two = tokens(b)
+    let n = one.len()
+    let m = two.len()
+    // The longest run of common words from each pair of places onwards.
+    let common: Vec<u64> = Vec.filled((n + 1) * (m + 1), 0u64)
+    loop (i: u64 = n) {
+        if i == 0 { break }
+        let x = i - 1
+        loop (j: u64 = m) {
+            if j == 0 { break }
+            let y = j - 1
+            common[x * (m + 1) + y] = if one[x].plain == two[y].plain {
+                common[(x + 1) * (m + 1) + y + 1] + 1
+            } else {
+                std.num.max(common[(x + 1) * (m + 1) + y], common[x * (m + 1) + y + 1])
+            }
+            continue(j - 1)
+        }
+        continue(i - 1)
+    }
+    let found: Vec<Difference> = []
+    let first = ""
+    let second = ""
+    let at = 0.0
+    let x: u64 = 0
+    let y: u64 = 0
+    while x < n || y < m {
+        if x < n && y < m && one[x].plain == two[y].plain {
+            if !first.is_empty() || !second.is_empty() {
+                found.push(Difference { first: first.clone(), second: second.clone(), at: at })
+                first = ""
+                second = ""
+            }
+            x += 1
+            y += 1
+            continue
+        }
+        if first.is_empty() && second.is_empty() { at = if x < n { one[x].at } else { two[y].at } }
+        if y >= m || (x < n && common[(x + 1) * (m + 1) + y] >= common[x * (m + 1) + y + 1]) {
+            if !first.is_empty() { first.push(" ") }
+            first.push(one[x].text)
+            x += 1
+        } else {
+            if !second.is_empty() { second.push(" ") }
+            second.push(two[y].text)
+            y += 1
+        }
+    }
+    if !first.is_empty() || !second.is_empty() { found.push(Difference { first: first, second: second, at: at }) }
+    found
+}

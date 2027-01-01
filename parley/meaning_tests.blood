@@ -1,0 +1,40 @@
+namespace parley
+
+priv fn cosine_is(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.00001 }
+
+test "cosine-distance" {
+    assert cosine_is(nearness([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]), 1.0)
+    assert cosine_is(nearness([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]), 0.0)
+    assert cosine_is(nearness([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]), -1.0)
+    assert nearness([1.0, 2.0], [1.0, 2.0, 3.0]) == 0.0
+    assert nearness([0.0, 0.0, 0.0], [1.0, 2.0, 3.0]) == 0.0
+    // The two vectors that the original checked against scipy.
+    let a: Vec<f32> = [4.06762777, -6.04896662, -1.49120807, -0.82805242, -2.61263022, 3.86128271, -6.88300617, -1.15056214, -7.53303174, -2.55405438]
+    let b: Vec<f32> = [-8.83947805, 7.62308151, -2.37085764, -7.13739351, 9.36701334, -3.04214464, 9.59137477, 7.63300308, -8.06447383, -6.8891267]
+    assert cosine_is(nearness(a, b), 1.0 - 1.325184768493097)
+}
+
+test "closest gives the option nearest in meaning, and find the line" {
+    provide { Speech.Scripted(["the weather is fine", "the cluster moves to Kubernetes"]) } {
+        let found = closest("switch on the lights", ["play some music", "switch the lights on"])?
+        assert found.at == 1 && found.score > 0.9
+        let sound = Sound { samples: [], rate: 16000 }
+        let line = transcribe(sound)?.find("when does the cluster move to Kubernetes")?
+        assert line.text == "the cluster moves to Kubernetes"
+    }
+}
+
+priv fn said(words: str) -> Transcript {
+    let sound = Sound { samples: [], rate: 16000 }
+    let lines: Vec<Line> = []
+    lines.push(Line { text: words.clone(), start: 2.0, end: 3.0, sound: move sound })
+    Transcript { lines: move lines, model: .Moonshine, language: "en" }
+}
+
+test "differences names the places where two transcripts differ" {
+    assert differences(said("It was the best of times."), said("it was the best of times")).is_empty()
+    let found = differences(said("the quick brown fox"), said("the quick crown fox jumps"))
+    assert found.len() == 2
+    assert found[0].first == "brown" && found[0].second == "crown" && found[0].at == 2.0
+    assert found[1].first == "" && found[1].second == "jumps"
+}
