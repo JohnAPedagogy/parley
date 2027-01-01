@@ -5,12 +5,12 @@ priv fn heard(file: str, how: Hearing) -> Transcript needs { std.sys.Fs, std.sys
     transcribe(asset(file)?, how)?
 }
 
-priv fn asset(file: str) -> Sound needs { std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {
+fn asset(file: str) -> Sound needs { std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {
     let folder = std.sys.Env.var("PARLEY_RECORDINGS") ?? "D:/work/Favorites/artefacts/Repos/asr/moonshine/test-assets"
     Sound.read("$folder/$file")?
 }
 
-priv fn real_setup() -> Setup needs { std.sys.Env } {
+fn real_setup() -> Setup needs { std.sys.Env } {
     Setup { models: std.sys.Env.var("PARLEY_MODELS") ?? "D:/work/Favorites/artefacts/Repos/asr/models" }
 }
 

@@ -1,0 +1,478 @@
+namespace parley
+
+// What the stand-in engine was asked to do.
+struct Seen {
+    loads: Vec<str> = []
+    options: Map<str, str> = Map.new<str, str>()
+    arch: u32 = 99
+    passes: u64 = 0
+    flags: u32 = 0
+    samples: u64 = 0
+    freed: u64 = 0
+    /// What the next pass answers: id, text and whether the line is finished.
+    say: Vec<u64> = []
+    words: Vec<str> = []
+    done: Vec<bool> = []
+}
+
+priv fn line_said(id: u64, text: str, done: bool) -> parley.moonshine.Line {
+    parley.moonshine.Line { id: id, text: text.clone(), start: 0.0, duration: 0.01, complete: done, is_new: false, updated: false, text_changed: false, speakers_changed: false, words: [], spans: [] }
+}
+
+// The log of the stand-in, which the tests read and fill.
+shareable service Probe {
+    fn loaded(folder: str, kind: u32, options: Vec<parley.moonshine.Pair>) -> i32
+    fn released()
+    fn freed() -> u64
+    fn got(samples: u64)
+    fn passed(flags: u32) -> Vec<parley.moonshine.Line>
+    fn will_say(ids: Vec<u64>, words: Vec<str>, done: Vec<bool>)
+    fn loads() -> u64
+    fn folder() -> str
+    fn arch() -> u32
+    fn option(name: str) -> str
+    fn passes() -> u64
+    fn flags() -> u32
+    fn samples() -> u64
+}
+
+layer Probe.Kept: Probe {
+    let seen: std.sync.Mutex<Seen> = std.sync.Mutex.new(Seen {})
+    fn loaded(folder: str, kind: u32, options: Vec<parley.moonshine.Pair>) -> i32 {
+        seen.with { mut s =>
+            s.loads.push(folder.clone())
+            s.arch = kind
+            for o in options { s.options.insert(o.name.clone(), o.value.clone()) }
+            s.loads.len().to_i32()
+        }
+    }
+    fn released() { seen.with { mut s => s.freed += 1 } }
+    fn freed() -> u64 { seen.with { mut s => s.freed } }
+    fn got(samples: u64) { seen.with { mut s => s.samples += samples } }
+    fn passed(flags: u32) -> Vec<parley.moonshine.Line> {
+        seen.with { mut s =>
+            s.passes += 1
+            s.flags = flags
+            let lines: Vec<parley.moonshine.Line> = []
+            for i in 0..s.say.len() { lines.push(line_said(s.say[i], s.words[i], s.done[i])) }
+            lines
+        }
+    }
+    fn will_say(ids: Vec<u64>, words: Vec<str>, done: Vec<bool>) {
+        seen.with { mut s =>
+            s.say = ids.clone()
+            s.words = words.clone()
+            s.done = done.clone()
+        }
+    }
+    fn loads() -> u64 { seen.with { mut s => s.loads.len() } }
+    fn folder() -> str { seen.with { mut s => if s.loads.is_empty() { "" } else { s.loads[0].clone() } } }
+    fn arch() -> u32 { seen.with { mut s => s.arch } }
+    fn option(name: str) -> str { seen.with { mut s => s.options.lookup(name) ?? "" } }
+    fn passes() -> u64 { seen.with { mut s => s.passes } }
+    fn flags() -> u32 { seen.with { mut s => s.flags } }
+    fn samples() -> u64 { seen.with { mut s => s.samples } }
+}
+
+// Only what listening uses is answered. The rest says that the stand-in was not meant for it.
+layer parley.moonshine.Library.Fake: parley.moonshine.Library needs { Probe } {
+    fn version() -> i32 { 30000 }
+    fn error_text(code: i32) -> str { "" }
+    fn load(folder: str, kind: u32, options: Vec<parley.moonshine.Pair>) -> i32 { Probe.loaded(folder, kind, options) }
+    fn free(model: i32) { Probe.released() }
+    fn set_keyterms(model: i32, terms: str) {}
+    fn set_context(model: i32, text: str, most: i32) {}
+    fn create_stream(model: i32, flags: u32) -> i32 { 7 }
+    fn free_stream(model: i32, stream: i32) {}
+    fn start_stream(model: i32, stream: i32) {}
+    fn stop_stream(model: i32, stream: i32) {}
+    fn add_audio(model: i32, stream: i32, samples: [f32], rate: u32) { Probe.got(samples.len()) }
+    fn transcribe_stream(model: i32, stream: i32, flags: u32) -> Vec<parley.moonshine.Line> { Probe.passed(flags) }
+    fn transcribe(model: i32, samples: [f32], rate: u32, flags: u32) -> Vec<parley.moonshine.Line> { [] }
+    fn open_meaning(folder: str, variant: str) -> i32 { -1 }
+    fn close_meaning(model: i32) {}
+    fn meaning(model: i32, text: str) -> Vec<f32> { [] }
+    fn open_voice(language: str, options: Vec<parley.moonshine.Pair>) -> i32 { -1 }
+    fn open_voice_from_clip(language: str, clip: [f32], options: Vec<parley.moonshine.Pair>) -> i32 { -1 }
+    fn close_voice(voice: i32) {}
+    fn speak(voice: i32, text: str, options: Vec<parley.moonshine.Pair>) -> parley.moonshine.Spoken { parley.moonshine.Spoken { samples: [], rate: 24000 } }
+    fn speak_phonemes(voice: i32, symbols: str, options: Vec<parley.moonshine.Pair>) -> parley.moonshine.Spoken { parley.moonshine.Spoken { samples: [], rate: 24000 } }
+    fn push_text(voice: i32, text: str) {}
+    fn flush(voice: i32) {}
+    fn end_input(voice: i32) {}
+    fn cancel(voice: i32) {}
+    fn is_streaming(voice: i32) -> bool { false }
+    fn next_chunk(voice: i32) -> parley.moonshine.Next { .End }
+    fn split(language: str, text: str, options: Vec<parley.moonshine.Pair>) -> str { "" }
+    fn clip(voice: i32, samples: [f32], rate: u32, options: Vec<parley.moonshine.Pair>) -> parley.moonshine.Clip { parley.moonshine.Clip { samples: [], start: 0.0, speech: 0.0, complete: false } }
+    fn open_phonemizer(language: str, options: Vec<parley.moonshine.Pair>) -> i32 { -1 }
+    fn close_phonemizer(phonemizer: i32) {}
+    fn phonemes(phonemizer: i32, text: str) -> str { "" }
+    fn speech_files(language: str, options: Vec<parley.moonshine.Pair>) -> str { "" }
+    fn voice_files(languages: str, options: Vec<parley.moonshine.Pair>) -> str { "" }
+    fn phoneme_files(languages: str, options: Vec<parley.moonshine.Pair>) -> str { "" }
+    fn meaning_files(model: str, options: Vec<parley.moonshine.Pair>) -> str { "" }
+    fn speaker_files() -> str { "" }
+    fn voices(languages: str, options: Vec<parley.moonshine.Pair>) -> str { "" }
+    fn speech_catalogue() -> str { "" }
+    fn meaning_catalogue() -> str { "" }
+}
+
+priv fn fake_files(spelling: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "/m/moonshine/download.moonshine.ai/model"
+    let empty: Vec<u8> = []
+    std.sys.Fs.make_dir_all("$path/medium-streaming-en/quantized_26_11_02")?
+    for file in ["adapter.ort", "cross_kv.ort", "decoder_kv.ort", "encoder.ort", "frontend.model.ort", "frontend.weights.ort", "streaming_config.json", "tokenizer.bin"] {
+        std.sys.Fs.write("$path/medium-streaming-en/quantized_26_11_02/$file", empty.clone())?
+    }
+    std.sys.Fs.make_dir_all("$path/diarization")?
+    std.sys.Fs.write("$path/diarization/segmentation.ort", empty.clone())?
+    if spelling {
+        std.sys.Fs.make_dir_all("$path/spelling-en")?
+        std.sys.Fs.write("$path/spelling-en/spelling_cnn.ort", empty.clone())?
+    }
+}
+
+priv fn quiet(samples: u64) -> Sound { Sound { samples: Vec.filled(samples, 0.0), rate: 16000 } }
+
+// Feeds `count` pieces of `size` samples, asking after each what was heard. Gives the reports that were not waiting.
+priv fn pieces(ears: Ears, size: u64, count: u64) -> Vec<str> needs { Speech } fails { Failure } {
+    let told: Vec<str> = []
+    for i in 0..count {
+        ears.feed(quiet(size))?
+        told_now(ears, mut told)?
+    }
+    told
+}
+
+priv fn told_now(ears: Ears, mut told: Vec<str>) needs { Speech } fails { Failure } {
+    loop () {
+        match ears.hear()? {
+            .Draft { line } => told.push("draft ${line.text}")
+            .Finished { line } => told.push("finished ${line.text}")
+            _ => break
+        }
+        continue()
+    }
+}
+
+test "load passes configuration through" {
+    provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        fake_files(true)?
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            let ears = Ears.stream(Hearing { speakers: true, update_ms: 250 })?
+            defer Ears.close(move ears)
+            assert Probe.loads() == 1
+            assert Probe.folder() == "/m/moonshine/download.moonshine.ai/model/medium-streaming-en/quantized_26_11_02"
+            assert Probe.arch() == 5
+            assert Probe.option("identify_speakers") == "true"
+            assert Probe.option("diarization_model_dir") == "/m/moonshine/download.moonshine.ai/model/diarization"
+            ears.feed(quiet(3200))?
+            let _ = ears.hear()?
+            assert Probe.passes() == 0
+            ears.feed(quiet(800))?
+            let _ = ears.hear()?
+            assert Probe.passes() == 1
+        } } }
+    } }
+}
+
+test "the spelling model is found automatically" {
+    provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        fake_files(true)?
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            let ears = Ears.stream()?
+            defer Ears.close(move ears)
+            assert Probe.option("spelling_model_path") == "/m/moonshine/download.moonshine.ai/model/spelling-en/spelling_cnn.ort"
+        } } }
+    } }
+}
+
+test "a missing spelling model is not fatal" {
+    provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        fake_files(false)?
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            let ears = Ears.stream()?
+            defer Ears.close(move ears)
+            assert Probe.loads() == 1
+            assert Probe.option("spelling_model_path") == ""
+        } } }
+    } }
+}
+
+test "transcribe flags apply live once loaded" {
+    provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        fake_files(true)?
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            let ears = Ears.stream()?
+            defer Ears.close(move ears)
+            let _ = pieces(ears, 16000, 1)?
+            assert Probe.flags() == parley.moonshine.FLAG_NONE
+            ears.set_spelling(true)?
+            let _ = pieces(ears, 16000, 1)?
+            assert Probe.flags() == parley.moonshine.FLAG_SPELLING
+        } } }
+    } }
+}
+
+// As many pieces of 0.02 seconds as make up `seconds`, each pass taking `cost` seconds.
+priv fn paced(mut pace: Pace, mut heard: f64, seconds: f64, cost: f64) -> u64 {
+    let made: u64 = 0
+    for i in 0..(seconds * 50.0 + 0.5).to_u64() {
+        heard += 0.02
+        if pace.due(heard) {
+            made += 1
+            pace.cost(cost)
+        }
+    }
+    made
+}
+
+test "a pass must cover at least as much audio as the last one cost" {
+    let pace = Pace { interval: 0.5 }
+    let heard = 0.0
+    assert paced(mut pace, mut heard, 0.5, 2.0) == 1
+    assert paced(mut pace, mut heard, 1.4, 2.0) == 0
+    assert paced(mut pace, mut heard, 0.8, 2.0) == 1
+    let more = paced(mut pace, mut heard, 20.0, 2.0)
+    assert more >= 9 && more <= 13
+}
+
+test "a stream with time to spare keeps to the interval" {
+    let pace = Pace { interval: 0.5 }
+    let heard = 0.0
+    let made = paced(mut pace, mut heard, 10.0, 0.05)
+    assert made >= 18 && made <= 21
+}
+
+test "one freak pass does not leave the transcript silent behind it" {
+    let pace = Pace { interval: 0.5 }
+    let heard = 0.0
+    assert paced(mut pace, mut heard, 0.5, 60.0) == 1
+    assert paced(mut pace, mut heard, 5.1, 0.05) >= 1
+    assert paced(mut pace, mut heard, 2.0, 0.05) >= 3
+}
+
+test "stopping still flushes however long the last pass took" {
+    provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        fake_files(true)?
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            let ears = Ears.stream()?
+            defer Ears.close(move ears)
+            let _ = pieces(ears, 8000, 1)?
+            assert Probe.passes() == 1
+            let _ = pieces(ears, 1600, 1)?
+            assert Probe.passes() == 1
+            ears.finish()?
+            assert Probe.passes() == 2
+            let flags = Probe.flags()
+            assert flags == parley.moonshine.FLAG_FORCE_UPDATE
+        } } }
+    } }
+}
+
+test "a brand new line emits exactly one LineStarted, and changes and completion follow once" {
+    provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        fake_files(true)?
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            let ears = Ears.stream()?
+            defer Ears.close(move ears)
+            Probe.will_say([1u64], ["hello"], [false])
+            let first = pieces(ears, 8000, 1)?
+            assert first.len() == 1 && first[0] == "draft hello"
+            // The same text again is not news.
+            assert pieces(ears, 8000, 1)?.is_empty()
+            Probe.will_say([1u64], ["hello there"], [false])
+            let changed = pieces(ears, 8000, 1)?
+            assert changed.len() == 1 && changed[0] == "draft hello there"
+            Probe.will_say([1u64], ["hello there"], [true])
+            let done = pieces(ears, 8000, 1)?
+            assert done.len() == 1 && done[0] == "finished hello there"
+            assert pieces(ears, 8000, 1)?.is_empty()
+        } } }
+    } }
+}
+
+test "multiple lines start independently, even with ids that differ below double precision" {
+    provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        fake_files(true)?
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            let ears = Ears.stream()?
+            defer Ears.close(move ears)
+            let ids: Vec<u64> = [11912333487969440274, 11912333487969440275]
+            Probe.will_say(ids.clone(), ["one", "two"], [false, false])
+            assert pieces(ears, 8000, 1)?.len() == 2
+            Probe.will_say(ids.clone(), ["one", "two"], [true, true])
+            let done = pieces(ears, 8000, 1)?
+            assert done.len() == 2 && done[0] == "finished one" && done[1] == "finished two"
+        } } }
+    } }
+}
+
+test "a stream makes one pass per update interval, not one per chunk" {
+    provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        fake_files(true)?
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            let ears = Ears.stream()?
+            defer Ears.close(move ears)
+            Probe.will_say([1u64], ["hello"], [false])
+            // 30 seconds in pieces of 43 samples.
+            let calls: u64 = 30 * 16000 / 43
+            let told = pieces(ears, 43, calls)?
+            let made = Probe.passes()
+            assert made >= 57 && made <= 61
+            assert told.len() == 1
+            // Nothing is lost: what no pass has covered yet waits in the engine.
+            assert Probe.samples() == calls * 43
+            // A call with no new sound makes no pass.
+            let _ = ears.hear()?
+            let _ = ears.hear()?
+            assert Probe.passes() == made
+        } } }
+    } }
+}
+
+test "the interval is measured in audio, and an interval of zero passes on every call" {
+    provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        fake_files(true)?
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            let ears = Ears.stream()?
+            defer Ears.close(move ears)
+            let _ = pieces(ears, 160000, 1)?
+            assert Probe.passes() == 1
+            let every = Ears.stream(Hearing { update_ms: 0 })?
+            defer Ears.close(move every)
+            let _ = pieces(every, 640, 5)?
+            assert Probe.passes() == 6
+        } } }
+    } }
+}
+
+test "a stream that is finished ends after its last reports" {
+    provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        fake_files(true)?
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            let ears = Ears.stream()?
+            defer Ears.close(move ears)
+            Probe.will_say([1u64], ["hello"], [true])
+            ears.feed(quiet(43))?
+            ears.finish()?
+            assert Probe.passes() == 1
+            let first = ears.hear()?
+            assert first is .Finished { .. }
+            let second = ears.hear()?
+            assert second is .Ended
+            let third = ears.hear()?
+            assert third is .Ended
+        } } }
+    } }
+}
+
+// A microphone that gives its blocks and then ends.
+layer Device.Blocks: Device {
+    let left: std.sync.Mutex<u64> = std.sync.Mutex.new(4u64)
+    fn microphones() -> Vec<str> { ["blocks"] }
+    fn loudspeakers() -> Vec<str> { [] }
+    fn cancels_echo() -> bool { true }
+    fn listen(on: bool) {}
+    fn read() -> Sound fails { Failure } {
+        let more = left.with { mut n =>
+            let more = n > 0
+            if more { n -= 1 }
+            more
+        }
+        if !more { fail Failure.Ended }
+        Sound { samples: Vec.filled(8000, 0.0), rate: 16000 }
+    }
+    fn play(sound: Sound) {}
+    fn playing() -> bool { false }
+    fn stop() {}
+}
+
+test "two listeners share one microphone, and a muted one keeps nothing" {
+    provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        fake_files(true)?
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, Device.Blocks, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            let one = Ears.microphone()?
+            defer Ears.close(move one)
+            let two = Ears.microphone()?
+            defer Ears.close(move two)
+            two.mute(true)
+            for i in 0..4 { let _ = one.hear()? }
+            assert Probe.samples() == 4 * 8000
+            // The microphone has ended: both listeners end.
+            assert one.hear()? is .Ended
+            assert two.hear()? is .Ended
+            assert Probe.samples() == 4 * 8000
+        } } }
+    } }
+}
+
+// With the real engine. These use the medium English model, which is the one on this computer.
+
+struct HeardClip {
+    text: str
+    drafts: u64 = 0
+    starts: u64 = 0
+    finishes: u64 = 0
+    lines: u64 = 0
+}
+
+// Feeds the whole clip in pieces of `size` samples, then finishes the stream.
+priv fn hear_clip(clip: Sound, size: u64, update_ms: u64) -> HeardClip needs { Speech } fails { Failure } {
+    let ears = Ears.stream(Hearing { model: .Moonshine, update_ms: update_ms })?
+    defer Ears.close(move ears)
+    let all = HeardClip { text: "" }
+    let open = false
+    let at: u64 = 0
+    loop () {
+        if at < clip.samples.len() {
+            ears.feed(Sound.part(clip, at, at + size))?
+            at += size
+            if at >= clip.samples.len() { ears.finish()? }
+        }
+        match ears.hear()? {
+            .Draft { line } => {
+                all.drafts += 1
+                if !open { all.starts += 1 }
+                open = true
+            }
+            .Finished { line } => {
+                if !open { all.starts += 1 }
+                open = false
+                all.finishes += 1
+                all.lines += 1
+                all.text.push(line.text)
+                all.text.push(" ")
+            }
+            .Ended => break
+            _ => {}
+        }
+        continue()
+    }
+    all
+}
+
+priv fn both_phrases(text: str) -> bool {
+    let low = std.text.ascii_lower_str(text)
+    low.contains("best of times") && low.contains("worst of times")
+}
+
+priv fn two_cities() -> Sound needs { std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } { asset("two_cities_16k.wav")? }
+
+@tag("models") @timeout(ms: 600000)
+test "a stream hears the whole clip in passes the size a loaded machine would need" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let heard = hear_clip(two_cities()?, 1600, 4000)?
+        assert both_phrases(heard.text)
+        assert heard.finishes <= heard.starts && heard.starts >= heard.lines && heard.finishes > 0 && heard.drafts > 0
+    } } } }
+}
+
+@tag("models") @timeout(ms: 900000)
+test "a stream fed one render quantum at a time still hears the whole clip" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let heard = hear_clip(two_cities()?, 128, 4000)?
+        assert both_phrases(heard.text)
+    } } } }
+}

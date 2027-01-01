@@ -1,0 +1,176 @@
+namespace parley
+
+// Live listening with Moonshine. Sound that is fed or read from the microphone waits until the listener is asked
+// what it heard. A pass of the model then covers it.
+
+/// When the next pass of the model is due. A pass covers at least `interval` seconds of sound, and at least as much
+/// as the last pass took, so that a slow machine does not fall ever further behind. Never more than ten intervals,
+/// so that one freak pass does not leave the transcript silent.
+struct Pace {
+    interval: f64
+    cost: f64 = 0.0
+    passed: f64 = 0.0
+}
+
+fn Pace.due(mut p: Pace, heard_seconds: f64) -> bool {
+    let need = std.num.max(p.interval, std.num.min(p.cost, 10.0 * p.interval))
+    // Half a millisecond, for sums of small pieces.
+    if heard_seconds - p.passed + 0.0005 < need { return false }
+    p.passed = heard_seconds
+    true
+}
+
+fn Pace.cost(mut p: Pace, seconds: f64) { p.cost = seconds }
+
+// What has been reported about one line.
+struct Told {
+    text: str
+    done: bool = false
+}
+
+// One open listener.
+struct Listening {
+    model: str
+    name: str
+    stream: i32
+    microphone: bool
+    pace: Pace
+    flags: u32 = 0
+    muted: bool = false
+    finished: bool = false
+    /// Sound that the engine has not had yet.
+    pending: Vec<f32> = []
+    /// The rate of the sound. 0 until some has come.
+    rate: u32 = 0
+    /// Samples that the engine has had.
+    given: u64 = 0
+    /// The sound that lines may still be cut from, which starts at sample `base`.
+    kept: Vec<f32> = []
+    base: u64 = 0
+    told: Map<u64, Told> = Map.new<u64, Told>()
+    reports: Vec<Heard> = []
+    next: u64 = 0
+}
+
+// The engine's number for an open model.
+priv fn handle_of(models: Map<str, Opened>, key: str) -> i32 {
+    if models.get_view(key) is .Some(m) { return m.handle }
+    -1
+}
+
+// Whether a listener waits for more from the microphone.
+priv fn wants_microphone(all: Map<u32, Listening>, id: u32) -> bool {
+    if all.get_view(id) is .Some(l) { return l.microphone && !l.finished && l.next >= l.reports.len() }
+    false
+}
+
+priv fn seconds_of(samples: u64, rate: u32) -> f64 { if rate == 0 { 0.0 } else { samples.to_f64() / rate.to_u64().to_f64() } }
+
+// Adds sound to what the engine has still to get.
+priv fn take_in(mut l: Listening, sound: Sound) fails { Failure } {
+    if l.finished { fail Failure.BadSound { why: "this listener has been told that no more sound will come" } }
+    if sound.samples.is_empty() { return }
+    if l.rate == 0 { l.rate = sound.rate }
+    if l.rate != sound.rate { fail Failure.BadSound { why: "the sound of one listener must have one rate" } }
+    for x in sound.samples { l.pending.push(x) }
+}
+
+// The settings of a live model: the caller's, and those that listening needs.
+priv fn live_settings(setup: Setup, how: Hearing) -> Vec<Setting> needs { std.sys.Fs } fails { Failure } {
+    let settings: Vec<Setting> = []
+    for s in how.settings { settings.push(Setting { name: s.name.clone(), value: s.value.clone() }) }
+    let models = "${setup.models}/moonshine/download.moonshine.ai/model"
+    if how.speakers {
+        let folder = "$models/diarization"
+        let here = std.sys.Fs.exists("$folder/segmentation.ort") catch { _ => false }
+        if !here { fail Failure.NoModel { name: "diarization", fix: "download segmentation.ort and embedding.ort to $folder" } }
+        settings.push(Setting { name: "identify_speakers", value: "true" })
+        settings.push(Setting { name: "diarization_model_dir", value: folder })
+    }
+    // Only some languages have a spelling model. Without it, spelling is less accurate.
+    let spelling = "$models/spelling-${how.language}/spelling_cnn.ort"
+    let found = std.sys.Fs.exists(spelling) catch { _ => false }
+    if found { settings.push(Setting { name: "spelling_model_path", value: spelling }) }
+    settings
+}
+
+// What is new in the engine's lines since they were last told.
+priv fn report(mut l: Listening, lines: Vec<parley.moonshine.Line>) {
+    let keep_from: Option<f64> = .None
+    let done_to = 0.0
+    let before = seconds_of(l.base, l.rate)
+    let kept = Sound { samples: l.kept.clone(), rate: std.num.max(1u32, l.rate) }
+    for found in lines {
+        let start = std.f32.to_f64(found.start)
+        let end = start + std.f32.to_f64(found.duration)
+        let told_text = ""
+        let told = false
+        let done = false
+        if l.told.get_view(found.id) is .Some(t) {
+            told = true
+            done = t.done
+            told_text = t.text.clone()
+        }
+        if found.complete { done_to = std.num.max(done_to, end) } else {
+            keep_from = .Some(std.num.min(keep_from.unwrap_or(start), start))
+        }
+        if done || found.text.is_empty() { continue }
+        if found.complete {
+            l.reports.push(.Finished { line: line_of(found, kept, before) })
+        } else if !told || told_text != found.text {
+            l.reports.push(.Draft { line: line_of(found, kept, before) })
+        } else {
+            continue
+        }
+        l.told.insert(found.id, Told { text: found.text.clone(), done: found.complete })
+    }
+    // Sound before the first line that may still change is not needed again.
+    let from = (keep_from.unwrap_or(done_to) * l.rate.to_u64().to_f64()).to_u64()
+    if from > l.base {
+        let drop = std.num.min(from - l.base, l.kept.len())
+        l.kept = l.kept.slice(drop, l.kept.len())
+        l.base += drop
+    }
+}
+
+// Gives the engine the sound that waits, and makes a pass if one is due. `last` ends the stream.
+priv fn advance(mut l: Listening, handle: i32, last: bool) needs { parley.moonshine.Library, std.sys.Clock } fails { parley.moonshine.Error } {
+    if !l.pending.is_empty() {
+        parley.moonshine.Library.add_audio(handle, l.stream, l.pending.view_of(), l.rate)?
+        l.given += l.pending.len()
+        for x in l.pending { l.kept.push(x) }
+        l.pending.clear()
+    }
+    let flags = l.flags
+    if last {
+        parley.moonshine.Library.stop_stream(handle, l.stream)?
+        flags += parley.moonshine.FLAG_FORCE_UPDATE
+    } else {
+        let now = seconds_of(l.given, l.rate)
+        // Without new sound there is nothing to look at.
+        if now <= l.pace.passed || !l.pace.due(now) { return }
+    }
+    let timer = std.time.Timer.start()
+    let lines = parley.moonshine.Library.transcribe_stream(handle, l.stream, flags)?
+    l.pace.cost(timer.elapsed_ns().to_f64() / 1000000000.0)
+    report(mut l, lines)
+}
+
+// The next report, if there is one.
+priv fn next_report(mut l: Listening) -> Heard {
+    if l.next < l.reports.len() {
+        let found = match l.reports[l.next] {
+            .Draft { line } => Heard.Draft { line: line.clone() }
+            .Finished { line } => Heard.Finished { line: line.clone() }
+            .Relabelled { line } => Heard.Relabelled { line: line.clone() }
+            _ => Heard.Ended
+        }
+        l.next += 1
+        if l.next == l.reports.len() {
+            l.reports.clear()
+            l.next = 0
+        }
+        return found
+    }
+    if l.finished { Heard.Ended } else { Heard.Waiting { at: seconds_of(l.given, l.rate) } }
+}

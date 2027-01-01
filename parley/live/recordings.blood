@@ -45,14 +45,15 @@ priv fn sample_at(sound: Sound, seconds: f64) -> u64 {
     std.num.min((seconds * sound.rate.to_u64().to_f64()).to_u64(), sound.samples.len())
 }
 
-priv fn line_of(found: parley.moonshine.Line, sound: Sound) -> Line {
+// `sound` starts `before` seconds into what the engine heard.
+priv fn line_of(found: parley.moonshine.Line, sound: Sound, before: f64 = 0.0) -> Line {
     let start = std.f32.to_f64(found.start)
     let end = start + std.f32.to_f64(found.duration)
     let words: Vec<Word> = []
     for w in found.words {
         words.push(Word { text: w.text.clone(), start: std.f32.to_f64(w.start), end: std.f32.to_f64(w.end), confidence: std.f32.to_f64(w.confidence) })
     }
-    Line { text: found.text.clone(), start: start, end: end, words: move words, sound: Sound.part(sound, sample_at(sound, start), sample_at(sound, end)) }
+    Line { text: found.text.clone(), start: start, end: end, words: move words, sound: Sound.part(sound, sample_at(sound, std.num.max(0.0, start - before)), sample_at(sound, std.num.max(0.0, end - before))) }
 }
 
 // Long sound for NVIDIA's engines, which do not cut it themselves. As NeMo's longform_inference.py.

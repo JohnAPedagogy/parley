@@ -1,0 +1,47 @@
+namespace parley
+
+/// What a live listener has to report.
+pub enum Heard {
+    /// Nothing new. `at` tells how far the listener has come in the sound, in seconds.
+    Waiting { at: f64 }
+    /// The line so far. Its start time stays the same until the line is finished.
+    Draft { line: Line }
+    Finished { line: Line }
+    /// A later look changed who spoke in an earlier line.
+    Relabelled { line: Line }
+    Ended
+}
+
+/// A live listener. It must be closed, which releases the microphone.
+pub linear struct Ears { priv id: u32 }
+
+/// Starts listening to the microphone.
+pub fn Ears.microphone(how: Hearing = Hearing {}) -> Ears needs { Speech } fails { Failure } {
+    Ears { id: Speech.ears_open(how, true)? }
+}
+
+/// Starts listening to sound that you feed in.
+pub fn Ears.stream(how: Hearing = Hearing {}) -> Ears needs { Speech } fails { Failure } {
+    Ears { id: Speech.ears_open(how, false)? }
+}
+
+/// Adds sound to a stream.
+pub fn Ears.feed(ears: Ears, sound: Sound) needs { Speech } fails { Failure } { Speech.ears_feed(ears.id, sound)? }
+
+/// Waits up to 50 ms and reports what was heard.
+pub fn Ears.hear(ears: Ears) -> Heard needs { Speech } fails { Failure } { Speech.ears_hear(ears.id)? }
+
+/// Expects single letters, digits and symbols while on.
+pub fn Ears.set_spelling(ears: Ears, on: bool) needs { Speech } fails { Failure } { Speech.ears_spelling(ears.id, on)? }
+
+/// Ignores the sound for a while.
+pub fn Ears.mute(ears: Ears, on: bool) needs { Speech } { Speech.ears_mute(ears.id, on) }
+
+/// Says that no more sound will come.
+pub fn Ears.finish(ears: Ears) needs { Speech } fails { Failure } { Speech.ears_finish(ears.id)? }
+
+/// Stops listening.
+pub fn Ears.close(move e: Ears) needs { Speech } {
+    let Ears { id } = e
+    Speech.ears_close(id)
+}

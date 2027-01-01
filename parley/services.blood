@@ -21,4 +21,12 @@ pub shareable service Speech {
     fn voices(language: str) -> Vec<str> fails { Failure }
     fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound fails { Failure }
     fn play(sound: Sound) fails { Failure }
+    // Live listeners, known by number. `Ears` is what programs use.
+    fn ears_open(how: Hearing, microphone: bool) -> u32 fails { Failure }
+    fn ears_feed(ears: u32, sound: Sound) fails { Failure }
+    fn ears_hear(ears: u32) -> Heard fails { Failure }
+    fn ears_spelling(ears: u32, on: bool) fails { Failure }
+    fn ears_mute(ears: u32, on: bool)
+    fn ears_finish(ears: u32) fails { Failure }
+    fn ears_close(ears: u32)
 }

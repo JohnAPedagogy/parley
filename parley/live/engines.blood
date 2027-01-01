@@ -49,3 +49,16 @@ priv fn bias(mut model: Opened, how: Hearing) needs { parley.moonshine.Library }
         model.biased = !terms.is_empty()
     }
 }
+
+// Releases the models that are open, when the layer that opened them ends.
+priv fn close_moonshine(models: std.sync.Mutex<Map<str, Opened>>) needs { parley.moonshine.Library } {
+    models.with { mut open =>
+        for key in open.keys_view() { parley.moonshine.Library.free(handle_of(open, key)) }
+    }
+}
+
+priv fn close_parakeet(models: std.sync.Mutex<Map<str, u64>>) needs { parley.nemo.Library } {
+    models.with { mut open =>
+        for key in open.keys_view() { parley.nemo.Library.close(open.lookup(key) ?? 0) }
+    }
+}

@@ -2,7 +2,7 @@
 Package {
     name: "parley"
     version: "0.1.0"
-    caps: [.Fs, .Env]
+    caps: [.Fs, .Env, .Clock]
     deps: [
         Dep { name: "parley.moonshine", allow_ffi: true, caps: [.Env] },
         Dep { name: "parley.native", allow_ffi: true, caps: [.Env] },

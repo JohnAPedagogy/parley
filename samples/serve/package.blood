@@ -3,7 +3,7 @@ Package {
     name: "serve"
     caps: [.Fs, .Env, .Stdio, .Clock, .Net, .Process, .Random, .Scheduler]
     deps: [
-        Dep { name: "parley", allow_ffi: true, caps: [.Fs, .Env] },
+        Dep { name: "parley", allow_ffi: true, caps: [.Fs, .Env, .Clock] },
         Dep { name: "parley.moonshine", allow_ffi: true, caps: [.Env] },
         Dep { name: "parley.native", allow_ffi: true, caps: [.Env] },
         Dep { name: "parley.nemo", allow_ffi: true, caps: [.Env] },

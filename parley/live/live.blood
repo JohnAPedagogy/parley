@@ -1,13 +1,186 @@
 namespace parley
 
 /// The real engines. Models are read from `setup.models`, opened on first use and kept open.
-pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, parley.moonshine.Library, parley.nemo.Library } {
+pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std.sys.Clock, parley.moonshine.Library, parley.nemo.Library } {
     // Calls to one Moonshine model wait for each other, so one lock covers the models and their key words.
     let models: std.sync.Mutex<Map<str, Opened>> = std.sync.Mutex.new(Map.new<str, Opened>())
     // Open Parakeet models, under their file. Calls wait for each other.
     let parakeets: std.sync.Mutex<Map<str, u64>> = std.sync.Mutex.new(Map.new<str, u64>())
     // The open voices, under their language and options.
     let speakers: std.sync.Mutex<Map<str, i32>> = std.sync.Mutex.new(Map.new<str, i32>())
+    // The open listeners, under their numbers. Taken before `models` where both are needed.
+    let listening: std.sync.Mutex<Map<u32, Listening>> = std.sync.Mutex.new(Map.new<u32, Listening>())
+    let listeners: std.sync.Mutex<u32> = std.sync.Mutex.new(0u32)
+    defer close_moonshine(models)
+    defer close_parakeet(parakeets)
+
+    fn ears_open(how: Hearing, microphone: bool) -> u32 fails { Failure } {
+        let pick = choose(setup, how, true)?
+        let settings = live_settings(setup, how)?
+        let key = opened_name(pick, settings)
+        let stream = models.with { mut open =>
+            if !open.contains(key) {
+                let handle = open_moonshine(pick, settings)?
+                open.insert(key.clone(), Opened { handle: handle })
+            }
+            let handle = handle_of(open, key)
+            try {
+                let stream = parley.moonshine.Library.create_stream(handle, parley.moonshine.FLAG_NONE)?
+                parley.moonshine.Library.start_stream(handle, stream)?
+                stream
+            }
+        }
+        let stream_id: i32 = match stream {
+            .Ok(s) => s
+            .Err(e) => fail engine_failure(pick.name, e)
+        }
+        if microphone {
+            Device.listen(true)?
+        }
+        let id = listeners.with { mut n =>
+            n += 1
+            n
+        }
+        let pace = Pace { interval: how.update_ms.to_f64() / 1000.0 }
+        listening.with { mut all => all.insert(id, Listening { model: key.clone(), name: pick.name.clone(), stream: stream_id, microphone: microphone, pace: pace }) }
+        id
+    }
+
+    fn ears_feed(ears: u32, sound: Sound) fails { Failure } {
+        let failed: Option<Failure> = listening.with { mut all =>
+            let .Some(l) = all.remove(ears) else { return .None }
+            let l = move l
+            let failed: Option<Failure> = .None
+            match try take_in(mut l, sound) {
+                .Err(e) => failed = .Some(e.clone())
+                .Ok(_) => {}
+            }
+            all.insert(ears, move l)
+            failed
+        }
+        if failed is .Some(e) { fail e.clone() }
+    }
+
+    fn ears_hear(ears: u32) -> Heard fails { Failure } {
+        let from_microphone = listening.with { mut all =>
+            wants_microphone(all, ears)
+        }
+        if from_microphone {
+            // The microphone is read outside the lock, and what it gives goes to every listener on it.
+            let read = try Device.read()
+            let failed: Option<Failure> = listening.with { mut all =>
+                let ids: Vec<u32> = []
+                for id in all.keys_view() { ids.push(id) }
+                let failed: Option<Failure> = .None
+                for id in ids {
+                    let .Some(l) = all.remove(id) else { continue }
+                    let l = move l
+                    if l.microphone && !l.finished {
+                        match read {
+                            .Ok(sound) => if !l.muted {
+                                match try take_in(mut l, sound) {
+                                    .Err(e) => failed = .Some(e.clone())
+                                    .Ok(_) => {}
+                                }
+                            }
+                            .Err(Failure.Ended) => {
+                                let ended = models.with { mut open =>
+                                    let handle = handle_of(open, l.model)
+                                    try advance(mut l, handle, true)
+                                }
+                                match ended {
+                                    .Err(e) => failed = .Some(engine_failure(l.name, e))
+                                    .Ok(_) => {}
+                                }
+                                l.finished = true
+                            }
+                            .Err(e) => failed = .Some(e.clone())
+                        }
+                    }
+                    all.insert(id, move l)
+                }
+                failed
+            }
+            if failed is .Some(e) { fail e.clone() }
+        }
+        let heard: Option<Result<Heard, Failure>> = listening.with { mut all =>
+            let .Some(l) = all.remove(ears) else { return .None }
+            let l = move l
+            let passed: Result<(), parley.moonshine.Error> = models.with { mut open =>
+                let handle = handle_of(open, l.model)
+                if l.finished || l.next < l.reports.len() { .Ok(()) } else { try advance(mut l, handle, false) }
+            }
+            let outcome: Result<Heard, Failure> = match passed {
+                .Ok(_) => .Ok(next_report(mut l))
+                .Err(e) => .Err(engine_failure(l.name, e))
+            }
+            all.insert(ears, move l)
+            .Some(outcome)
+        }
+        match heard.unwrap_or(.Ok(.Ended)) {
+            .Ok(h) => h.clone()
+            .Err(e) => fail e.clone()
+        }
+    }
+
+    fn ears_spelling(ears: u32, on: bool) fails { Failure } {
+        listening.with { mut all =>
+            let .Some(l) = all.remove(ears) else { return }
+            let l = move l
+            l.flags = if on { parley.moonshine.FLAG_SPELLING } else { parley.moonshine.FLAG_NONE }
+            all.insert(ears, move l)
+        }
+    }
+
+    fn ears_mute(ears: u32, on: bool) {
+        listening.with { mut all =>
+            let .Some(l) = all.remove(ears) else { return }
+            let l = move l
+            l.muted = on
+            all.insert(ears, move l)
+        }
+    }
+
+    fn ears_finish(ears: u32) fails { Failure } {
+        let failed: Option<Failure> = listening.with { mut all =>
+            let .Some(l) = all.remove(ears) else { return .None }
+            let l = move l
+            let failed: Option<Failure> = .None
+            if !l.finished {
+                let ended = models.with { mut open =>
+                    let handle = handle_of(open, l.model)
+                    try advance(mut l, handle, true)
+                }
+                match ended {
+                                    .Err(e) => failed = .Some(engine_failure(l.name, e))
+                                    .Ok(_) => {}
+                                }
+                l.finished = true
+            }
+            all.insert(ears, move l)
+            failed
+        }
+        if failed is .Some(e) { fail e.clone() }
+    }
+
+    fn ears_close(ears: u32) {
+        let release = listening.with { mut all =>
+            let .Some(l) = all.remove(ears) else { return false }
+            models.with { mut open =>
+                let handle = handle_of(open, l.model)
+                parley.moonshine.Library.free_stream(handle, l.stream)
+            }
+            if !l.microphone { return false }
+            let others = false
+            let ids: Vec<u32> = []
+            for id in all.keys_view() { ids.push(id) }
+            for id in ids { if all.get_view(id) is .Some(o) { if o.microphone { others = true } } }
+            !others
+        }
+        if release {
+            try { Device.listen(false)? } catch { _ => {} }
+        }
+    }
 
     fn transcribe(sound: Sound, how: Hearing) -> Transcript fails { Failure } {
         if how.speakers { fail Failure.Unsupported { what: "speakers are not told apart yet" } }

@@ -7,6 +7,13 @@ priv layer Speech.Reporting: Speech {
     fn voices(language: str) -> Vec<str> fails { Failure } { ["kokoro_af_heart"] }
     fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound fails { Failure } { Sound { samples: [0.0, 0.0], rate: 24000 } }
     fn play(sound: Sound) fails { Failure } { fail Failure.Unsupported { what: "played ${sound.samples.len()} samples" } }
+    fn ears_open(how: Hearing, microphone: bool) -> u32 fails { Failure } { fail Failure.Unsupported { what: "not in this stand-in" } }
+    fn ears_feed(ears: u32, sound: Sound) fails { Failure } {}
+    fn ears_hear(ears: u32) -> Heard fails { Failure } { .Ended }
+    fn ears_spelling(ears: u32, on: bool) fails { Failure } {}
+    fn ears_mute(ears: u32, on: bool) {}
+    fn ears_finish(ears: u32) fails { Failure } {}
+    fn ears_close(ears: u32) {}
 }
 
 test "say() speaks outside of any flow" {
