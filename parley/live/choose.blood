@@ -1,0 +1,102 @@
+namespace parley
+
+// Which model does a request need, and is it on disk? The table is in section 3 of the design.
+
+struct Pick {
+    model: Model
+    name: str
+    path: str
+    /// Moonshine's architecture number.
+    arch: u32 = 0
+}
+
+// The model that Moonshine publishes first for a language, as in its catalogue.
+struct Published {
+    name: str
+    folder: str
+    arch: u32
+}
+
+// Arches 2 to 5 hear live sound; 0 and 1 hear recordings only.
+priv fn published(language: str) -> Option<Published> {
+    let found: Option<Published> = match language {
+        "ar" => .Some(streaming("tiny-streaming-ar", "quantized_26_08_24", 2))
+        "de" => .Some(streaming("small-streaming-de", "quantized_26_08_24", 4))
+        "en" => .Some(streaming("medium-streaming-en", "quantized_26_11_02", 5))
+        "es" => .Some(streaming("small-streaming-es", "quantized_26_08_24", 4))
+        "ja" => .Some(streaming("small-streaming-ja", "quantized_26_08_23", 4))
+        "tl" => .Some(streaming("tiny-streaming-tl", "quantized_26_08_24", 2))
+        "vi" => .Some(streaming("tiny-streaming-vi", "quantized_26_08_24", 2))
+        "zh" => .Some(streaming("tiny-streaming-zh", "quantized_26_08_24", 2))
+        "ko" => .Some(Published { name: "tiny-ko", folder: "tiny-ko/quantized/tiny-ko", arch: 0 })
+        "uk" => .Some(Published { name: "base-uk", folder: "base-uk/quantized/base-uk", arch: 1 })
+        _ => .None
+    }
+    found
+}
+
+priv fn streaming(name: str, release: str, arch: u32) -> Published {
+    Published { name: name.clone(), folder: "$name/$release", arch: arch }
+}
+
+// The European languages of Parakeet v3.
+priv fn parakeet_hears(language: str) -> bool {
+    match language {
+        "bg" | "cs" | "da" | "de" | "el" | "en" | "es" | "et" | "fi" | "fr" | "hr" | "hu" | "it" | "lt" | "lv" | "mt" | "nl" | "pl" | "pt" | "ro" | "ru" | "sk" | "sl" | "sv" | "uk" => true
+        _ => false
+    }
+}
+
+// NVIDIA's models cannot be opened yet.
+priv fn nvidia(name: str) -> Failure {
+    Failure.NoModel { name: name.clone(), fix: "this build does not run NVIDIA's models yet; set model to .Moonshine for a language that Moonshine hears" }
+}
+
+priv fn unsupported(what: str) -> Failure { Failure.Unsupported { what: what.clone() } }
+
+priv fn choose(setup: Setup, how: Hearing, live: bool) -> Pick needs { std.sys.Fs } fails { Failure } {
+    let words = !how.terms.is_empty() || !how.about.is_empty()
+    let translate = !how.translate_to.is_empty()
+    match how.model {
+        .Parakeet => {
+            if live || words || translate { fail unsupported("Parakeet with live sound, key words or translation needs the Python add-on") }
+            fail nvidia("parakeet-tdt-0.6b-v3")
+        }
+        .Nemotron => { fail nvidia("nemotron") }
+        .Moonshine => {
+            if translate { fail unsupported("Moonshine does not translate") }
+            let .Some(found) = published(how.language) else { fail unsupported("Moonshine has no model for this language") }
+            if live && found.arch < 2 { fail unsupported("Moonshine cannot hear this language live") }
+            return moonshine(setup, how, found)?
+        }
+        .Auto => {}
+    }
+    if translate {
+        if live { fail unsupported("translating live speech needs the Python add-on") }
+        if how.model_file.is_empty() { fail nvidia("canary") }
+        fail nvidia("the Canary model in ${how.model_file}")
+    }
+    if !live && !words && parakeet_hears(how.language) { fail nvidia("parakeet-tdt-0.6b-v3") }
+    if published(how.language) is .Some(found) {
+        if !live || found.arch >= 2 { return moonshine(setup, how, found.clone())? }
+    }
+    fail nvidia("nemotron")
+}
+
+// The Moonshine model as a pick, once every file that it needs is there.
+priv fn moonshine(setup: Setup, how: Hearing, found: Published) -> Pick needs { std.sys.Fs } fails { Failure } {
+    let path = if how.model_file.is_empty() { "${setup.models}/moonshine/download.moonshine.ai/model/${found.folder}" } else { how.model_file.clone() }
+    let files: Vec<str> = if found.arch >= 2 {
+        ["adapter.ort", "cross_kv.ort", "decoder_kv.ort", "encoder.ort", "frontend.model.ort", "frontend.weights.ort", "streaming_config.json", "tokenizer.bin"]
+    } else {
+        ["encoder_model.ort", "decoder_model_merged.ort", "tokenizer.bin"]
+    }
+    for file in files {
+        // A folder that cannot be looked into counts as a missing file.
+        let here = std.sys.Fs.exists("$path/$file") catch { _ => false }
+        if !here {
+            fail Failure.NoModel { name: found.name.clone(), fix: "$file is missing from $path; download the model again" }
+        }
+    }
+    Pick { model: .Moonshine, name: found.name.clone(), path: move path, arch: found.arch }
+}

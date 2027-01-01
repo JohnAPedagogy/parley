@@ -1,0 +1,74 @@
+namespace parley
+
+// A model folder under "/m" that holds these files, all empty.
+priv fn fake_model(folder: str, files: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "/m/moonshine/download.moonshine.ai/model/$folder"
+    std.sys.Fs.make_dir_all(path)?
+    for file in files {
+        let empty: Vec<u8> = []
+        std.sys.Fs.write("$path/$file", empty)?
+    }
+}
+
+priv fn streaming_files() -> Vec<str> {
+    ["adapter.ort", "cross_kv.ort", "decoder_kv.ort", "encoder.ort", "frontend.model.ort", "frontend.weights.ort", "streaming_config.json", "tokenizer.bin"]
+}
+
+priv fn fake_models() needs { std.sys.Fs } fails { std.sys.IoError } {
+    fake_model("medium-streaming-en/quantized_26_11_02", streaming_files())?
+    fake_model("small-streaming-es/quantized_26_08_24", streaming_files())?
+    fake_model("tiny-ko/quantized/tiny-ko", ["encoder_model.ort", "decoder_model_merged.ort", "tokenizer.bin"])?
+}
+
+// The choice as "name arch", or what was wrong.
+priv fn chosen(how: Hearing, live: bool) -> str needs { std.sys.Fs } {
+    try {
+        let pick = choose(Setup { models: "/m" }, how, live)?
+        "${pick.name} ${pick.arch}"
+    } catch {
+        Failure.NoModel { name, fix } => "missing $name: $fix"
+        Failure.Unsupported { what } => "unsupported $what"
+        e => "other"
+    }
+}
+
+test "load downloads by language when no directory is given" {
+    provide { std.sys.MemFs() } {
+        fake_models()?
+        let pick = choose(Setup { models: "/m" }, Hearing { language: "es" }, true)?
+        assert pick.model == .Moonshine
+        assert pick.name == "small-streaming-es"
+        assert pick.arch == 4
+        assert pick.path == "/m/moonshine/download.moonshine.ai/model/small-streaming-es/quantized_26_08_24"
+    }
+}
+
+test "the table of models is followed" {
+    provide { std.sys.MemFs() } {
+        fake_models()?
+        assert chosen(Hearing {}, true) == "medium-streaming-en 5"
+        assert chosen(Hearing { terms: ["Habakkuk"] }, false) == "medium-streaming-en 5"
+        assert chosen(Hearing { about: "the book of Habakkuk" }, false) == "medium-streaming-en 5"
+        assert chosen(Hearing { model: .Moonshine }, false) == "medium-streaming-en 5"
+        assert chosen(Hearing { language: "ko" }, false) == "tiny-ko 0"
+        assert chosen(Hearing {}, false).starts_with("missing parakeet")
+        assert chosen(Hearing { language: "hi" }, false).starts_with("missing nemotron")
+        assert chosen(Hearing { language: "hi" }, true).starts_with("missing nemotron")
+        assert chosen(Hearing { language: "ko" }, true).starts_with("missing nemotron")
+        assert chosen(Hearing { translate_to: "fr" }, true).starts_with("unsupported")
+        assert chosen(Hearing { model: .Parakeet }, true).starts_with("unsupported")
+        assert chosen(Hearing { model: .Parakeet, terms: ["a"] }, false).starts_with("unsupported")
+        assert chosen(Hearing { model: .Moonshine, language: "hi" }, false).starts_with("unsupported")
+    }
+}
+
+// Review Focus 4: a download that stopped half way.
+test "a half downloaded model folder names the missing file" {
+    provide { std.sys.MemFs() } {
+        fake_model("medium-streaming-en/quantized_26_11_02", ["encoder.ort", "adapter.ort", "cross_kv.ort", "decoder_kv.ort", "frontend.model.ort", "frontend.weights.ort", "streaming_config.json"])?
+        let said = chosen(Hearing { model: .Moonshine }, false)
+        assert said.starts_with("missing medium-streaming-en")
+        assert said.contains("tokenizer.bin")
+        assert chosen(Hearing { language: "es" }, true).starts_with("missing small-streaming-es")
+    }
+}
