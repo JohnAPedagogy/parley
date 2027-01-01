@@ -1,0 +1,11 @@
+/// Our own small C files.
+Package {
+    name: "parley.native"
+    caps: [.Env]
+    test_caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Random, .Net, .Scheduler]
+    ffi: Ffi {
+        symbols: ["parley_dlls_*"]
+        windows: Link { c_sources: ["dlls.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
+        linux: Link { c_sources: ["dlls.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
+    }
+}

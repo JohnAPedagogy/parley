@@ -1,0 +1,6 @@
+namespace parley.native
+
+/// The functions of our own C files. Only `main` and tests can provide them, through `parley.Sys`.
+pub shareable extern service C {
+    fn find_dlls(folder: [u8]) -> i32 = "parley_dlls_find"
+}

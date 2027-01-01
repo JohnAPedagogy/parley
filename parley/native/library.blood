@@ -1,0 +1,19 @@
+namespace parley.native
+
+/// Our own C in Blood's types. A test can put a stand-in in its place.
+pub service Library {
+    /// 1 when `PARLEY_DLLS` names the folder of the DLLs, 0 when they stand beside the program, -1 when neither holds
+    /// `onnxruntime.dll`.
+    fn dlls() -> i32
+}
+
+pub layer Library.Real: Library needs { C, std.sys.Env } {
+    let found: i32 = find_dlls()
+    fn dlls() -> i32 { found }
+}
+
+priv fn find_dlls() -> i32 needs { C, std.sys.Env } {
+    let folder = std.sys.Env.var("PARLEY_DLLS") ?? ""
+    let bytes = std.bytes.of_str(folder)
+    C.find_dlls(bytes)
+}

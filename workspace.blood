@@ -1,0 +1,4 @@
+Workspace {
+    members: ["parley/*"]
+    toolchain: "0.0.30"
+}

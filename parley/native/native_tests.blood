@@ -1,0 +1,19 @@
+namespace parley.native
+
+priv fn one_variable(name: str, value: str) -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from([(name.clone(), value.clone())])?
+}
+
+@target(os: "windows")
+test "the dll folder is found" {
+    provide { std.sys.Host } { provide { C, Library.Real } { assert Library.dlls() == 1 } }
+}
+
+@target(os: "windows")
+test "a wrong dll folder is reported" {
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Fixed(one_variable("PARLEY_DLLS", "D:/nothing/here")?) } {
+            provide { C, Library.Real } { assert Library.dlls() == -1 }
+        }
+    }
+}
