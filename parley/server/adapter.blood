@@ -1,0 +1,43 @@
+namespace parley.server
+
+/// An HTTP request as the routes see it.
+pub fn from_http(req: http.Request) -> Request {
+    Request {
+        method: std.text.show(req.method()).upper().replace("METHOD.", ""),
+        path: text_of(req.path()),
+        query: text_of(req.query()),
+        token: req.bearer() ?? "",
+        body: req.body_bytes().to_vec(),
+    }
+}
+
+/// A route's answer as an HTTP response.
+pub fn to_http(move res: Response) -> http.Response {
+    let content_type = res.content_type.clone()
+    let location = res.location.clone()
+    let out = http.Response.bytes(res.status, res.body.clone()).with_header("Content-Type", content_type)
+    if location.is_empty() { out } else { out.with_header("Location", location) }
+}
+
+// A path or query that is not UTF-8 names no route, so it reads as empty.
+priv fn text_of(bytes: [u8]) -> str {
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => "" }
+}
+
+/// Parley's routes as an HTTP application. It registers no route of its own: `answer` reads the path.
+pub layer Server.App(move limits: Limits): http.App needs { parley.Speech, Store } {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+
+    fn handle(mut req: http.Request) -> http.Response {
+        to_http(answer(from_http(req), limits))
+    }
+}
+
+/// Serves parley on 127.0.0.1 only, until the process is stopped.
+pub fn serve(port: u16, move limits: Limits) needs { parley.Speech, Store, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, http.RouteConflict } {
+    // The HTTP package refuses bodies over 1 MiB unless told otherwise.
+    let config = http.Config { max_body: limits.body_bytes }
+    provide { Server.App(move limits) } {
+        http.serve_with(port, http.ServeOptions { config }, |_ms: u64| -> http.TickAction { http.TickAction.Continue })?
+    }
+}

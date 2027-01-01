@@ -1,0 +1,43 @@
+namespace parley.server
+
+// A stand-in for `answer` that gives back what it was sent, so that only the adapter is under test.
+priv layer Echo.App: http.App {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let seen = from_http(req)
+        to_http(Response {
+            status: 200u16,
+            content_type: "${seen.method} ${seen.path} ${seen.query} ${seen.token}",
+            body: seen.body.clone(),
+        })
+    }
+}
+
+test "the adapter passes a binary body through unchanged" {
+    provide { Echo.App } {
+        let res = http.call_req(http.TestReq.post("/v1/echo").body_bytes([0u8, 255u8, 0u8]))
+        assert res.status == 200u16
+        assert res.body == [0u8, 255u8, 0u8]
+    }
+}
+
+test "the adapter reads method, path, query and token" {
+    provide { Echo.App } {
+        let res = http.call_req(http.TestReq.post("/v1/sounds?a=b").bearer("t0k").body_bytes([1u8]))
+        assert res.status == 200u16
+        assert res.body == [1u8]
+        assert res.header("Content-Type") == .Some("POST /v1/sounds a=b t0k")
+    }
+}
+
+test "the server answers through parley, and refuses a wrong token" {
+    provide { parley.Speech.Scripted([]), Store.Memory } {
+        provide { Server.App(Limits { token: "secret" }) } {
+            let refused = http.call_req(http.TestReq.post("/v1/transcriptions").bearer("wrong"))
+            assert refused.status == 401u16
+            let voices = http.call_req(http.TestReq.get("/v1/voices").bearer("secret"))
+            assert voices.status == 200u16
+        }
+    }
+}
