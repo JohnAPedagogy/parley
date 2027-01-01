@@ -1,0 +1,81 @@
+namespace parley.server
+
+priv fn limits() -> Limits { Limits { token: "secret" } }
+
+priv fn send(method: str, path: str, move body: Vec<u8>, query: str = "", token: str = "secret") -> Response needs { parley.Speech, Store } {
+    answer(Request { method: method.clone(), path: path.clone(), query: query.clone(), token: token.clone(), body: move body }, limits())
+}
+
+priv fn get(path: str) -> Response needs { parley.Speech, Store } {
+    send("GET", path, [])
+}
+
+priv fn post(path: str, json: str) -> Response needs { parley.Speech, Store } { send("POST", path, std.bytes.of_str(json)) }
+
+priv fn one_wav(seconds: u64) -> Vec<u8> { parley.Sound.wav(parley.Sound { samples: Vec.filled(16000 * seconds, 0.0) }) }
+
+priv fn said(r: Response) -> str { std.text.from_utf8_slice(r.body.view_of()) catch { std.Malformed { .. } => "" } }
+
+test "upload, transcribe and read the text" {
+    provide { parley.Speech.Scripted(["Who is the good shepherd?"]), Store.Memory } {
+        let up = send("POST", "/v1/sounds", one_wav(1))
+        assert up.status == 201
+        assert said(up) == "{\"sound_id\":\"snd_1\",\"duration_ms\":1000}"
+        assert up.location == "/v1/sounds/snd_1"
+        let made = post("/v1/transcriptions", "{\"sound_id\":\"snd_1\"}")
+        assert made.status == 201
+        assert said(made) == "{\"transcript_id\":\"tr_1\"}"
+        let text = get("/v1/transcripts/tr_1/text")
+        assert text.status == 200 && text.content_type.starts_with("text/plain")
+        assert said(text) == "Who is the good shepherd?"
+        assert said(get("/v1/transcripts/tr_1/srt")).starts_with("1\n00:00:00,000 --> ")
+    }
+}
+
+test "synthesise and fetch the sound" {
+    provide { parley.Speech.Scripted([]), Store.Memory } {
+        let made = post("/v1/syntheses", "{\"text\":\"Hello\"}")
+        assert made.status == 201
+        assert said(made).contains("\"sound_id\":\"snd_1\"")
+        let wav = get("/v1/sounds/snd_1/wav")
+        assert wav.status == 200 && wav.content_type == "audio/wav"
+        assert wav.body.len() > 44 && wav.body[0] == 82 && wav.body[3] == 70
+        let voices = send("GET", "/v1/voices", [], "language=en_us")
+        assert voices.status == 200 && said(voices) == "{\"voices\":[\"kokoro_af_heart\"]}"
+    }
+}
+
+// Review Focus 5: a bad or large upload.
+test "bad requests are refused and the server goes on" {
+    provide { parley.Speech.Scripted(["x"]), Store.Memory } {
+        assert post("/v1/sounds", "not a wav").status == 415
+        let huge: Vec<u8> = Vec.filled(limits().body_bytes + 1, 0)
+        assert send("POST", "/v1/sounds", move huge).status == 413
+        assert send("POST", "/v1/sounds", one_wav(121)).status == 413
+        assert post("/v1/transcriptions", "{\"sound_id\":\"snd_9\"}").status == 404
+        assert post("/v1/transcriptions", "{\"sound_id\":1}").status == 400
+        assert post("/v1/transcriptions", "nonsense").status == 400
+        assert post("/v1/syntheses", "{\"text\":\"\"}").status == 400
+        assert get("/v1/transcripts/tr_9/text").status == 404
+        assert get("/v1/nothing").status == 404
+        assert send("DELETE", "/v1/voices", []).status == 405
+        assert send("GET", "/v1/voices", [], "", "").status == 401
+        assert send("GET", "/v1/voices", [], "", "secreT").status == 401
+        let refused = post("/v1/sounds", "not a wav")
+        assert said(refused).starts_with("{\"code\":\"unsupported_media\",\"message\":")
+        assert said(refused).contains("\"request_id\":\"req_")
+        assert !said(refused).contains("secret")
+        assert send("POST", "/v1/sounds", one_wav(1)).status == 201
+        let up = post("/v1/transcriptions", "{\"sound_id\":\"snd_1\",\"how\":{\"model\":\"whisper\"}}")
+        assert up.status == 422 && said(up).contains("\"field\":\"how.model\"")
+        assert post("/v1/transcriptions", "{\"sound_id\":\"snd_1\",\"how\":{\"model\":\"moonshine\",\"terms\":[\"Habakkuk\"]}}").status == 201
+    }
+}
+
+test "the store keeps a hundred and drops the oldest" {
+    provide { Store.Memory } {
+        for i in 0..101 { let _ = Store.put_sound(parley.Sound { samples: [0.0] }) }
+        assert Store.sound("snd_1").is_none()
+        assert Store.sound("snd_2").is_some() && Store.sound("snd_101").is_some()
+    }
+}

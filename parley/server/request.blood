@@ -1,0 +1,24 @@
+namespace parley.server
+
+/// What the server needs of an HTTP request. `path` has no query; `token` is the bearer token, without "Bearer ".
+pub struct Request {
+    pub method: str
+    pub path: str
+    pub query: str
+    pub token: str
+    pub body: Vec<u8>
+}
+
+pub struct Response {
+    pub status: u16
+    pub content_type: str
+    pub body: Vec<u8>
+    /// Where a newly made resource is. Empty for other answers.
+    pub location: str = ""
+}
+
+pub struct Limits {
+    pub body_bytes: u64 = 26214400
+    pub seconds: f64 = 120.0
+    pub token: str
+}

@@ -1,0 +1,53 @@
+namespace parley.server
+
+/// The sounds and transcripts that the server holds for its caller, and the numbers of requests.
+pub shareable service Store {
+    fn put_sound(sound: parley.Sound) -> str
+    fn sound(id: str) -> Option<parley.Sound>
+    fn put_transcript(transcript: parley.Transcript) -> str
+    fn transcript(id: str) -> Option<parley.Transcript>
+    fn request_id() -> str
+}
+
+// How many of each are kept.
+const KEPT: u64 = 100
+
+struct Held {
+    sounds: Map<str, parley.Sound>
+    transcripts: Map<str, parley.Transcript>
+    sound_count: u64 = 0
+    transcript_count: u64 = 0
+    requests: u64 = 0
+}
+
+/// Holds them in memory. The oldest is dropped when there are more than a hundred.
+pub layer Store.Memory: Store {
+    let held: std.sync.Mutex<Held> = std.sync.Mutex.new(Held { sounds: Map.new<str, parley.Sound>(), transcripts: Map.new<str, parley.Transcript>() })
+
+    fn put_sound(sound: parley.Sound) -> str {
+        held.with { mut h =>
+            h.sound_count += 1
+            let id = "snd_${h.sound_count}"
+            h.sounds.insert(id.clone(), sound.clone())
+            if h.sound_count > KEPT { let _ = h.sounds.remove("snd_${h.sound_count - KEPT}") }
+            id
+        }
+    }
+    fn sound(id: str) -> Option<parley.Sound> { held.with { mut h => h.sounds.get_cloned(id) } }
+    fn put_transcript(transcript: parley.Transcript) -> str {
+        held.with { mut h =>
+            h.transcript_count += 1
+            let id = "tr_${h.transcript_count}"
+            h.transcripts.insert(id.clone(), transcript.clone())
+            if h.transcript_count > KEPT { let _ = h.transcripts.remove("tr_${h.transcript_count - KEPT}") }
+            id
+        }
+    }
+    fn transcript(id: str) -> Option<parley.Transcript> { held.with { mut h => h.transcripts.get_cloned(id) } }
+    fn request_id() -> str {
+        held.with { mut h =>
+            h.requests += 1
+            "req_${h.requests}"
+        }
+    }
+}

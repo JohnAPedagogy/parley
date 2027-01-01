@@ -1,0 +1,7 @@
+/// Parley over HTTP, for the recording and speech routes of the design's Appendix B.
+Package {
+    name: "parley.server"
+    caps: [.Fs, .Env]
+    test_caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Random, .Net, .Scheduler]
+    deps: [Dep { name: "parley", allow_ffi: true, caps: [.Fs, .Env] }]
+}
