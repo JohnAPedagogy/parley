@@ -1,0 +1,33 @@
+namespace parley
+
+// parley against Moonshine's own Python, with the same model and settings. `originals/compare.py` writes what the
+// original hears.
+
+@derive(std.Json)
+struct Timed { text: str, start: f64, end: f64 }
+
+@derive(std.Json)
+struct OfFile { file: str, words: Vec<Timed> }
+
+priv fn apart(a: f64, b: f64) -> f64 { if a > b { a - b } else { b - a } }
+
+@tag("models") @timeout(ms: 900000)
+test "the same words at the same times as Moonshine's Python" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let path = std.sys.Env.var("PARLEY_ORIGINALS") ?? "D:/work/Favorites/artefacts/Repos/asr/parley/originals/moonshine_words.json"
+        let originals = std.json.decode<Vec<OfFile>>(std.sys.Fs.read_text(path)?)?
+        assert originals.len() == 3
+        for original in originals {
+            let words: Vec<Word> = []
+            for line in transcribe(asset(original.file)?, Hearing { model: .Moonshine })?.lines {
+                for w in line.words { words.push(w.clone()) }
+            }
+            assert words.len() == original.words.len()
+            for i in 0..words.len() {
+                assert words[i].text.trim() == original.words[i].text.trim()
+                assert apart(words[i].start, original.words[i].start) <= 0.05
+                assert apart(words[i].end, original.words[i].end) <= 0.05
+            }
+        }
+    } } } }
+}

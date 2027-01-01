@@ -1,0 +1,17 @@
+namespace parley
+
+// Two people taking turns in one recording, on the real engines.
+
+@tag("models") @timeout(ms: 900000)
+test "two people in one recording are told apart" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let lines = transcribe(asset("endgame_nagg_nell.wav")?, Hearing { model: .Moonshine, speakers: true })?.lines
+        let seen = Set.new<u32>()
+        for line in lines {
+            assert line.speaker >= 1
+            let _ = seen.insert(line.speaker)
+            dbg("${line.speaker} ${line.start} ${line.text}")
+        }
+        assert seen.len() >= 2
+    } } } }
+}
