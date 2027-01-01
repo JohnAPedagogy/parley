@@ -94,7 +94,7 @@ priv fn engine_settings(setup: Setup, how: Hearing) -> Vec<Setting> needs { std.
     for s in how.settings { settings.push(Setting { name: s.name.clone(), value: s.value.clone() }) }
     let models = "${setup.models}/moonshine/download.moonshine.ai/model"
     if how.speakers {
-        let folder = "$models/diarization"
+        let folder = "$models/diarization-community1"
         let here = std.sys.Fs.exists("$folder/segmentation.ort") catch { _ => false }
         if !here { fail Failure.NoModel { name: "diarization", fix: "download segmentation.ort and embedding.ort to $folder" } }
         settings.push(Setting { name: "identify_speakers", value: "true" })

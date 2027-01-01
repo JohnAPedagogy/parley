@@ -152,8 +152,8 @@ priv fn fake_files(spelling: bool) needs { std.sys.Fs } fails { std.sys.IoError 
     for file in ["adapter.ort", "cross_kv.ort", "decoder_kv.ort", "encoder.ort", "frontend.model.ort", "frontend.weights.ort", "streaming_config.json", "tokenizer.bin"] {
         std.sys.Fs.write("$path/medium-streaming-en/quantized_26_11_02/$file", empty.clone())?
     }
-    std.sys.Fs.make_dir_all("$path/diarization")?
-    std.sys.Fs.write("$path/diarization/segmentation.ort", empty.clone())?
+    std.sys.Fs.make_dir_all("$path/diarization-community1")?
+    std.sys.Fs.write("$path/diarization-community1/segmentation.ort", empty.clone())?
     if spelling {
         std.sys.Fs.make_dir_all("$path/spelling-en")?
         std.sys.Fs.write("$path/spelling-en/spelling_cnn.ort", empty.clone())?
@@ -193,7 +193,7 @@ test "load passes configuration through" {
             assert Probe.folder() == "/m/moonshine/download.moonshine.ai/model/medium-streaming-en/quantized_26_11_02"
             assert Probe.arch() == 5
             assert Probe.option("identify_speakers") == "true"
-            assert Probe.option("diarization_model_dir") == "/m/moonshine/download.moonshine.ai/model/diarization"
+            assert Probe.option("diarization_model_dir") == "/m/moonshine/download.moonshine.ai/model/diarization-community1"
             ears.feed(quiet(3200))?
             let _ = ears.hear()?
             assert Probe.passes() == 0

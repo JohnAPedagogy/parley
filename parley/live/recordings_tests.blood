@@ -64,8 +64,9 @@ test "key words and speakers are not ignored" {
         assert with_words.text().contains("best of times")
         // Without the words again, on the same open model.
         assert heard("two_cities_16k.wav", Hearing { model: .Moonshine })?.text().contains("best of times")
-        let refused: Option<Transcript> = try heard("two_cities_16k.wav", Hearing { model: .Moonshine, speakers: true })
-        assert refused is .None
+        let labelled = heard("two_cities_16k.wav", Hearing { model: .Moonshine, speakers: true })?
+        assert labelled.text().contains("best of times")
+        for line in labelled.lines { assert line.speaker >= 1 }
     } } } }
 }
 
