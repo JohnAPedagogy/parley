@@ -76,6 +76,7 @@ The ledger names 151 Blood tests. Many were merged under other names. Each ledge
 | an utterance matching no trigger is ignored when idle | listen_for gives nothing for other speech, which listen still has |
 | otherwise receives speech that matched nothing | listen_for gives nothing for other speech, which listen still has |
 | the built in globals do not claim speech outside a flow | without stop phrases cancel is an answer, and a sentence that holds one is ordinary |
+| longer text produces at least as many samples | longer text gives more sound, speed shortens it, samples are in range, and each call stands alone |
 
 ## Not checked by any Blood test
 
@@ -90,6 +91,5 @@ The ledger names 151 Blood tests. Many were merged under other names. Each ledge
 | otherwise handlers see utterances in the order they were spoken | parley has no registry of handlers: a conversation is ordinary code |
 | registering a built in phrase with always makes it live | parley has no registry of handlers: a conversation is ordinary code |
 | a cap the passage cannot exceed changes nothing | not written |
-| longer text produces at least as many samples | not written |
 | close releases the synthesizer | not written |
 | clone from an unfinished voice clone says to wait | not written |
