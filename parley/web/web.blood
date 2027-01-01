@@ -1,0 +1,111 @@
+namespace parley.web
+
+// A large file comes in pieces, so that what has arrived is kept when a transfer is cut off.
+const PIECE: u64 = 8388608
+
+priv fn bad(name: str, why: str) -> parley.Failure { parley.Failure.Engine { model: name.clone(), code: -1, message: why.clone() } }
+
+// CRC-32C, the checksum of the Moonshine file lists, written as they write it: four bytes, high byte first, base64.
+priv fn crc32c(data: [u8]) -> Vec<u8> {
+    let table: Vec<u32> = []
+    for n in 0..256 {
+        let c: u32 = n.to_u32()
+        for k in 0..8 { c = if c % 2 == 1 { 0x82f63b78 ^ (c >> 1) } else { c >> 1 } }
+        table.push(c)
+    }
+    let crc: u32 = 0xffffffff
+    for i in 0..data.len() { crc = table[((crc ^ data[i].to_u32()) % 256).to_u64()] ^ (crc >> 8) }
+    let sum = crc ^ 0xffffffff
+    [(sum >> 24).to_u8(), ((sum >> 16) % 256).to_u8(), ((sum >> 8) % 256).to_u8(), (sum % 256).to_u8()]
+}
+
+priv fn sha256_hex(data: [u8]) -> str {
+    let sum = std.crypto.Sha256.new()
+    sum.update(data)
+    let digest = sum.finish()
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..32 {
+        let b = digest[i].to_u64()
+        out.push(digits[b / 16..b / 16 + 1])
+        out.push(digits[b % 16..b % 16 + 1])
+    }
+    out
+}
+
+// Whether the bytes have the checksum. A checksum of a kind that is not known does not match.
+priv fn matches(data: [u8], checksum: str) -> bool {
+    if checksum.is_empty() { return true }
+    if checksum.starts_with("sha256:") { return sha256_hex(data) == checksum[7..checksum.len()] }
+    if checksum.starts_with("crc32c:") { return std.enc.base64_str(crc32c(data), .Standard) == checksum[7..checksum.len()] }
+    false
+}
+
+priv fn length_of(path: str) -> u64 needs { std.sys.Fs } {
+    try { std.sys.Fs.lstat(path)?.len } catch { _ => 0 }
+}
+
+// The whole length, from a header such as "bytes 5000-9999/10000". 0 means unknown.
+priv fn total_in(range: str) -> u64 {
+    let parts = range.split("/")
+    if parts.len() != 2 { return 0 }
+    std.num.parse_u64(parts[1]) ?? 0
+}
+
+// Asks for the part of the file that starts at `from`.
+priv fn ask(url: str, from: u64) -> http.ClientResponse needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let request = http.ClientRequest.get(url)
+        .with_header("Range", "bytes=$from-${from + PIECE - 1}")?
+        .with_max_response_bytes(PIECE * 2)
+    http.Client.execute(request)?
+}
+
+/// Downloads with the program's HTTP client. A file that was cut off is gone on with, and a file that is already
+/// there is left alone.
+pub layer Web.Http: parley.models.Web needs { http.Client, std.sys.Fs } {
+    fn save(file: parley.RemoteFile, path: str) fails { parley.Failure } {
+        let there = try { std.sys.Fs.exists(path)? } catch { _ => false }
+        if there && (file.size == 0 || length_of(path) == file.size) { return }
+        match try get(file, path) {
+            .Ok(problem) => if problem is .Some(why) { fail bad(file.path, why.clone()) }
+            .Err(e) => fail bad(file.path, "the file cannot be written: $e")
+        }
+    }
+}
+
+// Downloads the file, and says why if it could not.
+priv fn get(file: parley.RemoteFile, path: str) -> Option<str> needs { http.Client, std.sys.Fs } fails { std.sys.IoError } {
+    let folder = std.path.parent(path) catch { _ => "." }
+    std.sys.Fs.make_dir_all(folder)?
+    let part = "$path.part"
+    let have: Vec<u8> = []
+    if std.sys.Fs.exists(part)? { have = std.sys.Fs.read(part)? }
+    loop () {
+        let asked: Option<http.ClientResponse> = try ask(file.url, have.len())
+        let .Some(response) = move asked else { return .Some("the download failed") }
+        // Nothing left to send: the unfinished file already holds all of it.
+        if response.status == 416 { break }
+        if response.status == 200 {
+            have = response.bytes().to_vec()
+            break
+        }
+        if response.status != 206 { return .Some("the server answered ${response.status}") }
+        let piece = response.bytes()
+        for i in 0..piece.len() { have.push(piece[i]) }
+        std.sys.Fs.write(part, have.clone())?
+        let total = total_in(response.header("Content-Range") ?? "")
+        if piece.is_empty() || have.len() >= total { break }
+        continue()
+    }
+    if file.size != 0 && have.len() != file.size {
+        if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
+        return .Some("the file has the wrong size: ${have.len()} bytes where ${file.size} were expected")
+    }
+    if !matches(have.view_of(), file.checksum) {
+        if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
+        return .Some("the file has the wrong checksum")
+    }
+    std.sys.Fs.write(part, have)?
+    std.sys.Fs.rename(part, path)?
+    .None
+}

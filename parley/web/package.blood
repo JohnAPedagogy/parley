@@ -1,0 +1,12 @@
+/// Downloading models with Blood's http package.
+Package {
+    name: "parley.web"
+    caps: [.Fs, .Env, .Clock, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Random, .Net, .Scheduler]
+    test_deps: [Dep { name: "tls", source: .Blood, caps: [.Fs] }]
+    deps: [
+        Dep { name: "parley", allow_ffi: true, caps: [.Fs, .Env, .Clock] },
+        Dep { name: "parley.models", allow_ffi: true, caps: [.Fs, .Env, .Clock] },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+    ]
+}

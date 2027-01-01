@@ -1,0 +1,60 @@
+namespace parley.models
+
+// A stand-in download: it keeps the names of the files that it was asked for.
+shareable service Asked {
+    fn add(name: str)
+    fn all() -> str
+}
+
+layer Asked.Kept: Asked {
+    let names: std.sync.Mutex<str> = std.sync.Mutex.new("")
+    fn add(name: str) { names.with { mut t =>
+        t.push(name)
+        t.push("|")
+    } }
+    fn all() -> str { names.with { mut t => t.clone() } }
+}
+
+layer Web.Noting: Web needs { Asked } {
+    fn save(file: parley.RemoteFile, path: str) fails { parley.Failure } { Asked.add("${file.url}>$path") }
+}
+
+priv fn some(count: u64, group: str) -> Vec<parley.RemoteFile> {
+    let files: Vec<parley.RemoteFile> = []
+    for i in 0..count { files.push(parley.RemoteFile { url: "https://x/$group/$i", path: "$group$i" }) }
+    files
+}
+
+priv fn steps_of(files: Vec<parley.RemoteFile>) -> Vec<str> needs { Web } fails { parley.Failure } {
+    let steps: Vec<str> = []
+    fetch_files(files, "/m", { done, total => steps.push("$done/$total") })?
+    steps
+}
+
+test "tracker counts files when no sizes are declared" {
+    provide { Asked.Kept } { provide { Web.Noting } {
+        let steps = steps_of(some(4, "a"))?
+        assert std.text.join(steps, " ") == "1/4 2/4 3/4 4/4"
+    } }
+}
+
+test "tracker spans several groups, and every file is reported" {
+    provide { Asked.Kept } { provide { Web.Noting } {
+        let files = some(2, "a")
+        for f in some(3, "b") { files.push(parley.RemoteFile { url: f.url.clone(), path: f.path.clone() }) }
+        assert std.text.join(steps_of(files)?, " ") == "1/5 2/5 3/5 4/5 5/5"
+    } }
+}
+
+test "downloadManifest fetches every group file, keyed by name, using file.url" {
+    provide { Asked.Kept } { provide { Web.Noting } { provide { parley.Speech.Scripted([]) } {
+        let last: u64 = 0
+        fetch("any-model", "/m", { done, total =>
+            // Progress never goes backwards.
+            assert done > last && total == 2
+            last = done
+        })?
+        assert last == 2
+        assert Asked.all() == "https://example.invalid/encoder.ort>/m/encoder.ort|https://example.invalid/tokenizer.bin>/m/tokenizer.bin|"
+    } } }
+}

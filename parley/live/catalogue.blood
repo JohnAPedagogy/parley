@@ -1,0 +1,116 @@
+namespace parley
+
+// Which models there are, and which files they are made of.
+
+const PARAKEET_FILE: str = "parakeet-tdt-0.6b-v3.q8_0.gguf"
+
+priv fn bad_list(why: str) -> Failure { Failure.Engine { model: "catalogue", code: -1, message: why.clone() } }
+
+priv fn text_at(value: std.json.Value, key: str) -> str {
+    let .Some(found) = value.get_view(key) else { return "" }
+    found.as_str() ?? ""
+}
+
+// The files in a list such as Moonshine gives: groups, each with a base address and files.
+priv fn manifest_files(json: str) -> Vec<RemoteFile> fails { Failure } {
+    let all = try { std.json.Value.parse(json)? } catch { _ => fail bad_list("the list of files is not JSON") }
+    let files: Vec<RemoteFile> = []
+    let .Some(groups) = all.get_view("groups") else { return files }
+    for g in 0..groups.len() {
+        let .Some(group) = groups.at_view(g) else { continue }
+        let base = text_at(group.clone(), "base_url")
+        while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+        let .Some(listed) = group.get_view("files") else { continue }
+        for i in 0..listed.len() {
+            let .Some(one) = listed.at_view(i) else { continue }
+            let name = text_at(one.clone(), "name")
+            while name.starts_with("/") { name = name[1..name.len()].clone() }
+            // A name must stay inside the model's folder.
+            if name.is_empty() || name.contains("..") || name.contains(":") { fail bad_list("the list names a file outside the folder: $name") }
+            let url = text_at(one.clone(), "url")
+            if url.is_empty() { url = "$base/$name" }
+            let size: u64 = 0
+            if one.get_view("size") is .Some(n) { size = n.as_u64() ?? 0 }
+            let kind = text_at(one.clone(), "checksum_type")
+            let sum = text_at(one.clone(), "checksum")
+            let checksum = if kind.is_empty() || sum.is_empty() { "" } else { "$kind:$sum" }
+            files.push(RemoteFile { url: move url, path: move name, size: size, checksum: move checksum })
+        }
+    }
+    files
+}
+
+// Moonshine's codes for the voices and phonemes of a language.
+priv fn voice_code(language: str) -> str { if language == "en" { "en_us" } else { language.clone() } }
+
+priv fn model_list(setup: Setup, language: str) -> Vec<Entry> needs { std.sys.Fs } {
+    let models = "${setup.models}/moonshine/download.moonshine.ai/model"
+    let code = voice_code(language)
+    let all: Vec<Entry> = []
+    if published(language) is .Some(found) {
+        add_entry(mut all, found.name, .Listening, language, "$models/${found.folder}/tokenizer.bin")
+    }
+    if parakeet_hears(language) {
+        add_entry(mut all, "parakeet-tdt-0.6b-v3", .Listening, language, "${setup.models}/parakeet/$PARAKEET_FILE")
+    }
+    add_entry(mut all, "voice-$code", .Voice, language, "${voice_folder(setup)}/kokoro/config.json")
+    add_entry(mut all, "phonemes-$code", .Phonemes, language, "${voice_folder(setup)}/$code/g2p-config.json")
+    add_entry(mut all, MEANING_MODEL, .Meaning, language, "$models/$MEANING_MODEL/tokenizer.bin")
+    add_entry(mut all, "diarization", .Speakers, language, "$models/diarization-community1/embedding.ort")
+    if language == "en" { add_entry(mut all, "spelling-en", .Spelling, language, "$models/spelling-en/spelling_cnn.ort") }
+    add_entry(mut all, TURN_MODEL, .Turns, language, "${setup.models}/turn/$TURN_MODEL.onnx")
+    all
+}
+
+priv fn add_entry(mut all: Vec<Entry>, name: str, part: Part, language: str, file: str) needs { std.sys.Fs } {
+    let here = std.sys.Fs.exists(file) catch { _ => false }
+    all.push(Entry { name: name.clone(), part: part, language: language.clone(), here: here })
+}
+
+priv fn library_files(json: Result<str, parley.moonshine.Error>) -> Vec<RemoteFile> fails { Failure } {
+    match json {
+        .Ok(text) => manifest_files(text)?
+        .Err(e) => fail Failure.Engine { model: "catalogue", code: e.code, message: e.message.clone() }
+    }
+}
+
+// The language whose listening model has this name.
+priv fn language_of(name: str) -> Option<str> {
+    for language in ["ar", "de", "en", "es", "ja", "ko", "tl", "uk", "vi", "zh"] {
+        if published(language) is .Some(found) { if found.name == name { return .Some(language.clone()) } }
+    }
+    .None
+}
+
+priv fn files_of(name: str) -> Vec<RemoteFile> needs { parley.moonshine.Library } fails { Failure } {
+    if name == "parakeet-tdt-0.6b-v3" {
+        return [RemoteFile {
+            url: "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3/resolve/main/$PARAKEET_FILE",
+            path: PARAKEET_FILE.clone(),
+            size: 713975456,
+            checksum: "sha256:e3880d0aaaaf2c308ea2c35016b2b895c423eb3fda924c1b463d1c19b7f4d32e",
+        }]
+    }
+    if language_of(name) is .Some(language) { return library_files(try parley.moonshine.Library.speech_files(language, []))? }
+    if name == MEANING_MODEL { return library_files(try parley.moonshine.Library.meaning_files(name, []))? }
+    if name == "diarization" { return library_files(try parley.moonshine.Library.speaker_files())? }
+    if name == "zipvoice" {
+        return library_files(try parley.moonshine.Library.voice_files("en_us", [parley.moonshine.Pair { name: "voice", value: "zipvoice" }]))?
+    }
+    if name.starts_with("voice-") { return library_files(try parley.moonshine.Library.voice_files(name[6..name.len()].clone(), []))? }
+    if name.starts_with("phonemes-") {
+        // This list is names with commas between them.
+        let listed = try parley.moonshine.Library.phoneme_files(name[9..name.len()].clone(), [])
+        match listed {
+            .Ok(names) => {
+                let files: Vec<RemoteFile> = []
+                for file in names.split(",") {
+                    if !file.is_empty() { files.push(RemoteFile { url: "https://download.moonshine.ai/tts/$file", path: file.clone() }) }
+                }
+                return files
+            }
+            .Err(e) => fail Failure.Engine { model: "catalogue", code: e.code, message: e.message.clone() }
+        }
+    }
+    fail Failure.NoModel { name: name.clone(), fix: "parley does not know where to download this model" }
+}

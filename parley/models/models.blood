@@ -1,0 +1,33 @@
+namespace parley.models
+
+/// Saves one file of a model from the internet. It is a service of its own, so that a program that never downloads
+/// needs no network code.
+pub service Web {
+    /// The file gets its name only when it is complete and its size and checksum are right.
+    fn save(file: parley.RemoteFile, path: str) fails { parley.Failure }
+}
+
+/// The models that the library knows for a language, and whether each one is there.
+pub fn list(language: str = "en") -> Vec<parley.Entry> needs { parley.Speech } fails { parley.Failure } {
+    parley.Speech.models(language)?
+}
+
+/// The files that make up a model.
+pub fn files_for(name: str) -> Vec<parley.RemoteFile> needs { parley.Speech } fails { parley.Failure } {
+    parley.Speech.model_files(name)?
+}
+
+/// Saves files into a folder, and reports each finished one to `step` with the number of files there are.
+pub fn fetch_files(files: Vec<parley.RemoteFile>, folder: str, step: (u64, u64) -> ()) needs { Web } fails { parley.Failure } {
+    let done: u64 = 0
+    for file in files {
+        Web.save(file, "$folder/${file.path}")?
+        done += 1
+        step(done, files.len())
+    }
+}
+
+/// Downloads a model into its folder.
+pub fn fetch(name: str, folder: str, step: (u64, u64) -> ()) needs { parley.Speech, Web } fails { parley.Failure } {
+    fetch_files(files_for(name)?, folder, step)?
+}

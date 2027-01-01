@@ -1,0 +1,7 @@
+/// Which models there are, and downloading them through a service that the program supplies.
+Package {
+    name: "parley.models"
+    caps: [.Fs, .Env, .Clock]
+    test_caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Random, .Net, .Scheduler]
+    deps: [Dep { name: "parley", allow_ffi: true, caps: [.Fs, .Env, .Clock] }]
+}

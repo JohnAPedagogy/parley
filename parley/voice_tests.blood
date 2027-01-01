@@ -7,6 +7,8 @@ priv layer Speech.Reporting: Speech {
     fn voices(language: str) -> Vec<str> fails { Failure } { ["kokoro_af_heart"] }
     fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound fails { Failure } { Sound { samples: [0.0, 0.0], rate: 24000 } }
     fn play(sound: Sound) fails { Failure } { fail Failure.Unsupported { what: "played ${sound.samples.len()} samples" } }
+    fn models(language: str) -> Vec<Entry> fails { Failure } { [] }
+    fn model_files(name: str) -> Vec<RemoteFile> fails { Failure } { [] }
     fn record(seconds: f64) -> Sound fails { Failure } { Sound { samples: [] } }
     fn copy_voice(sample: Sound) -> Sound fails { Failure } { sample.clone() }
     fn phonemes(text: str, language: str) -> str fails { Failure } { text.clone() }

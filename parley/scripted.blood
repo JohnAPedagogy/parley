@@ -17,6 +17,11 @@ pub layer Speech.Scripted(move script: Vec<str>): Speech {
     // A tenth of a second of silence for any text.
     fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound { Sound { samples: Vec.filled(2400, 0.0), rate: 24000 } }
     fn play(sound: Sound) {}
+    fn models(language: str) -> Vec<Entry> { [] }
+    // Every model is made of these two files.
+    fn model_files(name: str) -> Vec<RemoteFile> {
+        [RemoteFile { url: "https://example.invalid/encoder.ort", path: "encoder.ort" }, RemoteFile { url: "https://example.invalid/tokenizer.bin", path: "tokenizer.bin" }]
+    }
     // Silence of the length asked for, and a copied voice is the sample itself.
     fn record(seconds: f64) -> Sound { Sound { samples: Vec.filled((seconds * 16000.0).to_u64(), 0.0) } }
     fn copy_voice(sample: Sound) -> Sound { sample.clone() }

@@ -1,0 +1,31 @@
+namespace parley
+
+/// What a model is used for.
+@derive(Copy, Eq)
+pub enum Part {
+    Listening
+    Voice
+    Meaning
+    Speakers
+    Phonemes
+    Spelling
+    Turns
+}
+
+/// A model that the library knows. `here` tells whether it has been downloaded.
+pub struct Entry {
+    pub name: str
+    pub part: Part
+    pub language: str
+    pub here: bool
+}
+
+/// One file of a model on the internet, and where it belongs in the model's folder.
+pub struct RemoteFile {
+    pub url: str
+    pub path: str
+    /// In bytes. 0 means unknown.
+    pub size: u64 = 0
+    /// `sha256:` or `crc32c:`, and then the value. Empty means unknown.
+    pub checksum: str = ""
+}

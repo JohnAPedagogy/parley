@@ -21,6 +21,8 @@ pub shareable service Speech {
     fn voices(language: str) -> Vec<str> fails { Failure }
     fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound fails { Failure }
     fn play(sound: Sound) fails { Failure }
+    fn models(language: str) -> Vec<Entry> fails { Failure }
+    fn model_files(name: str) -> Vec<RemoteFile> fails { Failure }
     fn record(seconds: f64) -> Sound fails { Failure }
     fn copy_voice(sample: Sound) -> Sound fails { Failure }
     fn phonemes(text: str, language: str) -> str fails { Failure }

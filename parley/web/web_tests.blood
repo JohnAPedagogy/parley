@@ -1,0 +1,139 @@
+namespace parley.web
+
+// A web server on this computer only. It serves 10,000 bytes, understands ranges, and notes each request.
+const SERVER: str = """
+import http.server, sys
+data = bytes(i % 251 for i in range(10000))
+record = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+    def log_message(self, *a):
+        pass
+    def do_GET(self):
+        wanted = self.headers.get("Range")
+        with open(record, "a") as f:
+            f.write(self.path + " " + str(wanted) + "\\n")
+        if self.path != "/model.bin":
+            self.send_response(404)
+            self.end_headers()
+            return
+        start, end = 0, len(data) - 1
+        if wanted:
+            a, b = wanted.split("=")[1].split("-")
+            start, end = int(a), min(int(b) if b else end, end)
+        self.send_response(206 if wanted else 200)
+        if wanted:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, len(data)))
+        self.send_header("Content-Length", str(end - start + 1))
+        self.end_headers()
+        self.wfile.write(data[start:end + 1])
+server = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(server.server_address[1], flush=True)
+server.serve_forever()
+"""
+
+// The bytes that the server serves.
+priv fn served(count: u64) -> Vec<u8> {
+    let data: Vec<u8> = []
+    for i in 0..count { data.push((i % 251).to_u8()) }
+    data
+}
+
+// What came of one download: how it ended, how long the file is, and what the server was asked.
+struct Outcome {
+    failed: str
+    saved: Vec<u8>
+    asked: str
+}
+
+// Puts `already` bytes in the unfinished file, or a whole file of `there` bytes, and downloads.
+priv fn download(path: str, size: u64, already: u64, there: u64) -> Outcome needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, http.Client } fails { std.sys.IoError, std.Malformed } {
+    let dir = std.r#test.TempDir.with_prefix("web")?
+    defer closed(move dir)
+    let script = std.path.join(dir.path(), "server.py")
+    let record = std.path.join(dir.path(), "asked.txt")
+    let into = std.path.join(dir.path(), "model.bin")
+    std.sys.write_text(script, SERVER)?
+    std.sys.write_text(record, "")?
+    if already > 0 { std.sys.Fs.write("$into.part", served(already))? }
+    if there > 0 { std.sys.Fs.write(into, served(there))? }
+    let cmd = std.sys.command("python")
+    for a in ["-I", script.clone(), record.clone()] { std.sys.arg(mut cmd, a.clone()) }
+    let server = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    defer stopped(move server)
+    let line = std.bytes.Bytes.new()
+    while !(line.to_str() ?? "").contains("\n") {
+        if server.read_stdout_within(mut line, 10000000000)? == 0 { break }
+    }
+    let port = (line.to_str() ?? "").trim().clone()
+    let file = parley.RemoteFile { url: "http://127.0.0.1:$port$path", path: "model.bin", size: size }
+    let failed = ""
+    provide { Web.Http } {
+        match try parley.models.Web.save(file, into) {
+            .Ok(_) => {}
+            .Err(e) => failed = "$e"
+        }
+    }
+    let saved = if std.sys.Fs.exists(into)? { std.sys.Fs.read(into)? } else { [] }
+    Outcome { failed: move failed, saved: move saved, asked: std.sys.Fs.read_text(record)? }
+}
+
+priv fn closed(move dir: std.r#test.TempDir) needs { std.sys.Fs } {
+    try { std.r#test.TempDir.close(move dir)? } catch { _ => {} }
+}
+
+priv fn stopped(move server: std.sys.IoChild) needs { std.sys.Process } { std.sys.IoChild.abort(move server) }
+
+@timeout(ms: 120000)
+test "download file counts a resumed prefix" {
+    provide { tls.Disabled } { provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } { provide { http.ClientFetch(local()) } {
+        let got = download("/model.bin", 10000, 5000, 0)?
+        assert got.failed == ""
+        assert got.saved.len() == 10000
+        // 7000 % 251
+        assert got.saved[7000] == 223u8
+        assert got.asked.contains("bytes=5000-")
+    } } }
+}
+
+@timeout(ms: 120000)
+test "download file stays quiet for a cached file" {
+    provide { tls.Disabled } { provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } { provide { http.ClientFetch(local()) } {
+        let got = download("/model.bin", 100, 0, 100)?
+        assert got.failed == ""
+        assert got.asked == ""
+    } } }
+}
+
+@timeout(ms: 120000)
+test "a downloaded file with the wrong size is rejected" {
+    provide { tls.Disabled } { provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } { provide { http.ClientFetch(local()) } {
+        let got = download("/model.bin", 999999, 0, 0)?
+        assert got.failed.contains("size")
+        assert got.saved.len() == 0
+    } } }
+}
+
+@timeout(ms: 120000)
+test "a response that is not a success fails and names the status" {
+    provide { tls.Disabled } { provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } { provide { http.ClientFetch(local()) } {
+        let got = download("/missing.bin", 100, 0, 0)?
+        assert got.failed.contains("404")
+        assert got.saved.len() == 0
+    } } }
+}
+
+test "checksums are compared in both forms" {
+    assert matches(std.bytes.of_str("123456789"), "crc32c:4waSgw==")
+    assert !matches(std.bytes.of_str("123456780"), "crc32c:4waSgw==")
+    assert matches(std.bytes.of_str("abc"), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    assert !matches(std.bytes.of_str("abd"), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    assert matches(std.bytes.of_str("abc"), "")
+}
+
+priv fn local() -> http.ClientFetchConfig {
+    let config = http.ClientFetchConfig.default()
+    config.allow_http = true
+    config.allow_private_ips = true
+    config
+}

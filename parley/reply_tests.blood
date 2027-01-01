@@ -21,6 +21,8 @@ priv layer Speech.Noting: Speech needs { Calls } {
     fn voices(language: str) -> Vec<str> fails { Failure } { [] }
     fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound fails { Failure } { Sound { samples: [], rate: 24000 } }
     fn play(sound: Sound) fails { Failure } {}
+    fn models(language: str) -> Vec<Entry> fails { Failure } { [] }
+    fn model_files(name: str) -> Vec<RemoteFile> fails { Failure } { [] }
     fn record(seconds: f64) -> Sound fails { Failure } { Sound { samples: [] } }
     fn copy_voice(sample: Sound) -> Sound fails { Failure } { sample.clone() }
     fn phonemes(text: str, language: str) -> str fails { Failure } { text.clone() }

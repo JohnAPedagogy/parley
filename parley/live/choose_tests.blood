@@ -91,3 +91,72 @@ test "recorded English picks Parakeet, and with terms Moonshine" {
         assert chosen(Hearing { model: .Parakeet, language: "hi" }, false).starts_with("unsupported")
     }
 }
+
+// The lists of files come from Moonshine's library itself. Nothing is downloaded.
+
+priv fn urls(files: Vec<RemoteFile>) -> str {
+    let all = ""
+    for f in files {
+        all.push(f.url)
+        all.push("\n")
+    }
+    all
+}
+
+priv fn paths(files: Vec<RemoteFile>) -> Vec<str> {
+    let all: Vec<str> = []
+    for f in files { all.push(f.path.clone()) }
+    all
+}
+
+test "a file without a url is fetched from the base url and its name" {
+    let files = manifest_files("{\"groups\":[{\"base_url\":\"https://cdn.example/x/\",\"files\":[{\"name\":\"/a.ort\",\"size\":null,\"checksum\":\"\",\"checksum_type\":\"\"}]}]}")?
+    assert files.len() == 1
+    assert files[0].url == "https://cdn.example/x/a.ort"
+    assert files[0].path == "a.ort"
+}
+
+test "a list that is not JSON, or names a file outside the folder, is refused" {
+    match try manifest_files("{ not json") {
+        .Ok(_) => assert false
+        .Err(e) => assert "${e}".contains("JSON")
+    }
+    match try manifest_files("{\"groups\":[{\"base_url\":\"https://x\",\"files\":[{\"name\":\"../a\"}]}]}") {
+        .Ok(_) => assert false
+        .Err(e) => assert "${e}".contains("outside")
+    }
+}
+
+@tag("models") @timeout(ms: 900000)
+test "the files of each part are listed by the real library" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        assert paths(Speech.model_files("phonemes-en_us")?).contains("en_us/g2p-config.json")
+        assert urls(Speech.model_files("zipvoice")?).contains("zipvoice/tokens.txt")
+        let meaning = Speech.model_files("embeddinggemma-300m")?
+        assert urls(meaning).contains("embeddinggemma")
+        assert paths(meaning).contains("tokenizer.bin")
+        assert !urls(meaning).contains(".onnx_data")
+        let speech = Speech.model_files("medium-streaming-en")?
+        assert speech.len() > 4
+        assert speech[0].size > 0 && speech[0].checksum.starts_with("crc32c:")
+        let voice = paths(Speech.model_files("voice-en_us")?)
+        for wanted in ["kokoro/prosody.model.ort", "kokoro/prosody.weights.ort", "kokoro/decoder.model.ort", "kokoro/decoder.weights.ort", "kokoro/config.json"] {
+            assert voice.contains(wanted)
+        }
+        assert !voice.contains("kokoro/model.model.ort")
+        assert Speech.model_files("parakeet-tdt-0.6b-v3")?[0].size == 713975456
+    } } } }
+}
+
+@tag("models") @timeout(ms: 900000)
+test "the models of a language are listed with whether they are here" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let all = Speech.models("en")?
+        let here: Vec<str> = []
+        for e in all { if e.here { here.push(e.name.clone()) } }
+        assert here.contains("medium-streaming-en")
+        assert here.contains("parakeet-tdt-0.6b-v3")
+        assert here.contains("spelling-en")
+        assert !here.contains("smart-turn-v3.2-cpu")
+    } } } }
+}
