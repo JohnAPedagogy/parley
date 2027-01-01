@@ -1,0 +1,30 @@
+namespace parley.native
+
+/// The sound functions of soundcard.c, for packages that may not call C themselves. A handle of 0 means that the
+/// device could not be opened.
+pub shareable service Cards {
+    fn list(microphones: bool, mut out: Vec<u8>) -> i64
+    fn open_capture(name: str) -> u64
+    fn read(mic: u64, mut out: Vec<f32>) -> i64
+    fn cancels_echo(mic: u64) -> bool
+    fn close_capture(mic: u64)
+    fn open_playback(name: str) -> u64
+    fn play(out: u64, samples: Vec<f32>, rate: u32) -> bool
+    fn playing(out: u64) -> bool
+    fn stop_playback(out: u64)
+    fn close_playback(out: u64)
+}
+
+pub layer Cards.Real: Cards needs { C } {
+    fn list(microphones: bool, mut out: Vec<u8>) -> i64 { C.list_devices(if microphones { 1 } else { 0 }, mut out) }
+    fn open_capture(name: str) -> u64 { C.open_capture(std.bytes.of_str(name)) }
+    // Waits up to 50 ms for sound.
+    fn read(mic: u64, mut out: Vec<f32>) -> i64 { C.read(mic, mut out, 50) }
+    fn cancels_echo(mic: u64) -> bool { C.cancels_echo(mic) != 0 }
+    fn close_capture(mic: u64) { C.close_capture(mic) }
+    fn open_playback(name: str) -> u64 { C.open_playback(std.bytes.of_str(name)) }
+    fn play(out: u64, samples: Vec<f32>, rate: u32) -> bool { C.play(out, samples.view_of(), rate) == 0 }
+    fn playing(out: u64) -> bool { C.playing(out) != 0 }
+    fn stop_playback(out: u64) { C.stop_playback(out) }
+    fn close_playback(out: u64) { C.close_playback(out) }
+}

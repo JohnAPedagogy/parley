@@ -1,0 +1,105 @@
+namespace parley
+
+/// Which microphone and loudspeaker `Device.Windows` uses. Without a name, it uses the ones that Windows uses.
+pub struct Hardware {
+    pub microphone: str = ""
+    pub loudspeaker: str = ""
+    /// From 0 to 1.
+    pub volume: f64 = 1.0
+}
+
+// The open streams of the C file. 0 means not open.
+struct Lines {
+    mic: u64 = 0
+    out: u64 = 0
+}
+
+// One second at the rate of the microphone.
+const MOST_READ: u64 = 16000
+
+priv fn no_microphone() -> Failure { Failure.NoDevice { why: "the microphone cannot be opened" } }
+priv fn no_loudspeaker() -> Failure { Failure.NoDevice { why: "the loudspeaker cannot be used" } }
+
+priv fn device_names(microphones: bool) -> Vec<str> needs { parley.native.Cards } fails { Failure } {
+    let bytes: Vec<u8> = Vec.filled(4096, 0)
+    let needed = parley.native.Cards.list(microphones, mut bytes)
+    if needed < 0 { fail Failure.NoDevice { why: "Windows could not list the sound devices" } }
+    if needed.to_u64() > bytes.len() {
+        bytes = Vec.filled(needed.to_u64(), 0)
+        needed = parley.native.Cards.list(microphones, mut bytes)
+        if needed < 0 || needed.to_u64() > bytes.len() { fail Failure.NoDevice { why: "the sound devices changed while they were listed" } }
+    }
+    let text = try { std.text.from_utf8_slice(bytes[0..needed.to_u64()])? } catch {
+        _ => fail Failure.NoDevice { why: "Windows gave a device name that is not text" }
+    }
+    let names: Vec<str> = []
+    for line in text.lines() { if !line.is_empty() { names.push(line.clone()) } }
+    names
+}
+
+priv fn close_lines(lines: std.sync.Mutex<Lines>) needs { parley.native.Cards } {
+    let open = lines.with { mut l =>
+        let both = Lines { mic: l.mic, out: l.out }
+        l.mic = 0
+        l.out = 0
+        both
+    }
+    if open.mic != 0 { parley.native.Cards.close_capture(open.mic) }
+    if open.out != 0 { parley.native.Cards.close_playback(open.out) }
+}
+
+/// The microphone and loudspeaker of Windows. The microphone is open only after `listen(true)`.
+pub layer Device.Windows(move hardware: Hardware): Device needs { parley.native.Cards } {
+    let lines: std.sync.Mutex<Lines> = std.sync.Mutex.new(Lines {})
+    defer close_lines(lines)
+
+    fn microphones() -> Vec<str> fails { Failure } { device_names(true)? }
+    fn loudspeakers() -> Vec<str> fails { Failure } { device_names(false)? }
+
+    // Windows says only for an open microphone.
+    fn cancels_echo() -> bool {
+        lines.with { mut l => l.mic != 0 && parley.native.Cards.cancels_echo(l.mic) }
+    }
+
+    fn listen(on: bool) fails { Failure } {
+        let ok = lines.with { mut l =>
+            if on && l.mic == 0 {
+                l.mic = parley.native.Cards.open_capture(hardware.microphone)
+                l.mic != 0
+            } else {
+                if !on && l.mic != 0 {
+                    parley.native.Cards.close_capture(l.mic)
+                    l.mic = 0
+                }
+                true
+            }
+        }
+        if !ok { fail no_microphone() }
+    }
+
+    fn read() -> Sound fails { Failure } {
+        let samples: Vec<f32> = Vec.filled(MOST_READ, 0.0)
+        let got: i64 = lines.with { mut l =>
+            if l.mic == 0 { -3 } else { parley.native.Cards.read(l.mic, mut samples) }
+        }
+        if got == -3 { fail Failure.NoDevice { why: "the microphone is not open" } }
+        if got == -1 { fail Failure.NoDevice { why: "sound was lost because it was not read in time" } }
+        if got < 0 { fail Failure.NoDevice { why: "the microphone stopped working" } }
+        Sound { samples: samples.slice(0, got.to_u64()), rate: 16000 }
+    }
+
+    fn play(sound: Sound) fails { Failure } {
+        let loud = std.num.clamp(hardware.volume, 0.0, 1.0).to_f32()
+        let scaled: Vec<f32> = []
+        for x in sound.samples { scaled.push(x * loud) }
+        let ok = lines.with { mut l =>
+            if l.out == 0 { l.out = parley.native.Cards.open_playback(hardware.loudspeaker) }
+            l.out != 0 && parley.native.Cards.play(l.out, scaled, sound.rate)
+        }
+        if !ok { fail no_loudspeaker() }
+    }
+
+    fn playing() -> bool { lines.with { mut l => l.out != 0 && parley.native.Cards.playing(l.out) } }
+
+    fn stop() { lines.with { mut l => if l.out != 0 { parley.native.Cards.stop_playback(l.out) } } }
+}

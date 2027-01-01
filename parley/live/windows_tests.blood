@@ -1,0 +1,11 @@
+namespace parley
+
+// Listing the devices does not open the microphone or make a sound.
+@target(os: "windows")
+test "agent flow lists output devices" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.Windows(Hardware {}) } {
+        let names = Device.loudspeakers()?
+        assert !names.is_empty()
+        for name in names { assert !name.is_empty() }
+    } } }
+}

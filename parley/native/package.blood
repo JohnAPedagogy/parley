@@ -4,8 +4,8 @@ Package {
     caps: [.Env]
     test_caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Random, .Net, .Scheduler]
     ffi: Ffi {
-        symbols: ["parley_dlls_*"]
-        windows: Link { c_sources: ["dlls.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
+        symbols: ["parley_dlls_*", "parley_sound_*"]
+        windows: Link { c_sources: ["dlls.c", "soundcard.c"], libs: ["ole32", "uuid"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
         linux: Link { c_sources: ["dlls.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
     }
 }

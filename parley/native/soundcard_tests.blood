@@ -1,0 +1,85 @@
+namespace parley.native
+
+// The device "parley-test" needs no sound card. Its microphone gives the numbers 0, 1, 2 and so on, in blocks of
+// 1,024, one each 16 ms. Its loudspeaker remembers what it was given.
+
+priv fn drain(mic: u64, wanted: u64, pause_ms: u64) -> Vec<f32> needs { C, std.sys.Clock } {
+    let all: Vec<f32> = []
+    loop (tries: u64 = 0) {
+        if all.len() >= wanted || tries > 500 { break }
+        std.time.sleep(std.time.millis(pause_ms.to_i64()))
+        let block: Vec<f32> = Vec.filled(20000, 0.0)
+        let got = C.read(mic, mut block, 50)
+        if got < 0 { break }
+        for i in 0..got.to_u64() { all.push(block[i]) }
+        continue(tries + 1)
+    }
+    all
+}
+
+@target(os: "windows")
+test "capture callback is not blocked by transcription" {
+    provide { std.sys.Host } { provide { C } {
+        let mic = C.open_capture(std.bytes.of_str("parley-test"))
+        assert mic != 0
+        let all = drain(mic, 10240, 250)
+        assert all.len() >= 10240
+        // The capture thread never waited for the reader, and nothing was lost.
+        assert C.test_longest_capture_ms(mic) <= 64
+        for i in 0..10240u64 { assert all[i] == i.to_f64().to_f32() }
+        C.close_capture(mic)
+    } }
+}
+
+@target(os: "windows")
+test "playback writes the samples unchanged in short blocks" {
+    provide { std.sys.Host } { provide { C } {
+        let out = C.open_playback(std.bytes.of_str("parley-test"))
+        assert out != 0
+        let samples: Vec<f32> = []
+        for i in 0..24000u64 { samples.push(((i * 7919) % 2000).to_f64().to_f32() / 1000.0 - 1.0) }
+        assert C.play(out, samples.view_of(), 24000) == 0
+        loop () {
+            if C.playing(out) == 0 { break }
+            std.time.sleep(std.time.millis(5))
+            continue()
+        }
+        assert C.test_blocks(out) > 1
+        let written: Vec<f32> = Vec.filled(24000, 0.0)
+        assert C.test_written(out, mut written) == 24000
+        for i in 0..24000u64 { assert written[i] == samples[i] }
+        C.close_playback(out)
+    } }
+}
+
+@target(os: "windows")
+test "stop does not close the device under the playback worker" {
+    provide { std.sys.Host } { provide { C } {
+        let out = C.open_playback(std.bytes.of_str("parley-test"))
+        let samples: Vec<f32> = Vec.filled(48000, 0.5)
+        assert C.play(out, samples.view_of(), 24000) == 0
+        std.time.sleep(std.time.millis(20))
+        C.stop_playback(out)
+        assert C.playing(out) == 0
+        let written: Vec<f32> = Vec.filled(48000, 0.0)
+        assert C.test_written(out, mut written) < 48000
+        assert C.test_closed_while_writing(out) == 0
+        C.close_playback(out)
+    } }
+}
+
+@target(os: "windows")
+test "stop never leaves two playback workers on one stream" {
+    provide { std.sys.Host } { provide { C } {
+        let out = C.open_playback(std.bytes.of_str("parley-test"))
+        let samples: Vec<f32> = Vec.filled(4800, 0.5)
+        for i in 0..5 {
+            assert C.play(out, samples.view_of(), 24000) == 0
+            C.stop_playback(out)
+        }
+        assert C.play(out, samples.view_of(), 24000) == 0
+        std.time.sleep(std.time.millis(20))
+        assert C.test_writers(out) == 1
+        C.close_playback(out)
+    } }
+}

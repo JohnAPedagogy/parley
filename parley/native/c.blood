@@ -3,4 +3,21 @@ namespace parley.native
 /// The functions of our own C files. Only `main` and tests can provide them, through `parley.Sys`.
 pub shareable extern service C {
     fn find_dlls(folder: [u8]) -> i32 = "parley_dlls_find"
+    // The microphone and loudspeaker, in soundcard.c. A name is UTF-8; empty means the one that Windows uses.
+    fn list_devices(microphones: i32, mut out: [u8]) -> i64 = "parley_sound_list"
+    fn open_capture(name: [u8]) -> u64 = "parley_sound_open_capture"
+    fn read(mic: u64, mut out: [f32], wait_ms: u32) -> i64 = "parley_sound_read"
+    fn cancels_echo(mic: u64) -> i32 = "parley_sound_cancels_echo"
+    fn close_capture(mic: u64) = "parley_sound_close_capture"
+    fn open_playback(name: [u8]) -> u64 = "parley_sound_open_playback"
+    fn play(out: u64, samples: [f32], rate: u32) -> i32 = "parley_sound_play"
+    fn playing(out: u64) -> i32 = "parley_sound_playing"
+    fn stop_playback(out: u64) = "parley_sound_stop"
+    fn close_playback(out: u64) = "parley_sound_close_playback"
+    // For the tests of the device "parley-test".
+    fn test_longest_capture_ms(mic: u64) -> u32 = "parley_sound_test_longest_capture_ms"
+    fn test_blocks(out: u64) -> u64 = "parley_sound_test_blocks"
+    fn test_writers(out: u64) -> i32 = "parley_sound_test_writers"
+    fn test_closed_while_writing(out: u64) -> i32 = "parley_sound_test_closed_while_writing"
+    fn test_written(out: u64, mut into: [f32]) -> u64 = "parley_sound_test_written"
 }
