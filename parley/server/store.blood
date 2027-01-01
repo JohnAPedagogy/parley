@@ -7,6 +7,20 @@ pub shareable service Store {
     fn put_transcript(transcript: parley.Transcript) -> str
     fn transcript(id: str) -> Option<parley.Transcript>
     fn request_id() -> str
+    fn add_job(task: Task) -> str
+    fn waiting() -> u64
+    fn job_info(id: str) -> Option<JobInfo>
+    fn cancel(id: str) -> Option<bool>
+    /// Marks the oldest waiting job as running.
+    fn start_next() -> Option<str>
+    fn task(id: str) -> Option<Task>
+    fn job_progress(id: str, progress: u64, total: u64)
+    fn finish_job(id: str, error: str)
+    /// The folder of a training job that succeeded.
+    fn trained(id: str) -> Option<str>
+    fn next_output() -> str
+    fn replay(key: str) -> Option<Kept>
+    fn remember(key: str, kept: Kept)
     fn put_voice(sample: parley.Sound) -> str
     fn voice(id: str) -> Option<parley.Sound>
     /// How many listeners, replies and talks are open.
@@ -40,6 +54,19 @@ struct Held {
     reply_count: u64 = 0
     talk_count: u64 = 0
     open: u64 = 0
+    jobs: Map<str, Queued> = Map.new<str, Queued>()
+    job_count: u64 = 0
+    output_count: u64 = 0
+    kept: Map<str, Kept> = Map.new<str, Kept>()
+}
+
+/// An answer that is given again when the same request comes with the same Idempotency-Key.
+pub struct Kept {
+    pub body_hash: str
+    pub status: u16
+    pub content_type: str
+    pub body: Vec<u8>
+    pub location: str
 }
 
 /// Holds them in memory. The oldest is dropped when there are more than a hundred.
@@ -150,5 +177,126 @@ pub layer Store.Memory: Store {
             h.open += 1
             h.talks.insert(id.clone(), talk.clone())
         }
+    }
+    fn add_job(task: Task) -> str {
+        held.with { mut h =>
+            h.job_count += 1
+            let id = "job_${h.job_count}"
+            h.jobs.insert(id.clone(), Queued { task: task.clone(), state: "queued" })
+            id
+        }
+    }
+    fn waiting() -> u64 {
+        held.with { mut h =>
+            let n: u64 = 0
+            for i in 1..=h.job_count {
+                if h.jobs.get_view("job_$i") is .Some(j) { if j.state == "queued" { n += 1 } }
+            }
+            n
+        }
+    }
+    fn job_info(id: str) -> Option<JobInfo> {
+        held.with { mut h =>
+            let found: Option<JobInfo> = .None
+            if h.jobs.get_view(id) is .Some(j) {
+                let result = ""
+                if j.state == "succeeded" {
+                    if j.task is .Download { model } { result = "/v1/models/$model" }
+                }
+                found = .Some(JobInfo { job_id: id.clone(), state: j.state.clone(), progress: j.progress, total: j.total, result: move result, error: j.error.clone() })
+            }
+            found
+        }
+    }
+    fn cancel(id: str) -> Option<bool> {
+        held.with { mut h =>
+            let found: Option<bool> = .None
+            if h.jobs.remove(id) is .Some(j) {
+                let job = j.clone()
+                let waiting = job.state == "queued"
+                if waiting { job.state = "cancelled" }
+                h.jobs.insert(id.clone(), move job)
+                found = .Some(waiting)
+            }
+            found
+        }
+    }
+    fn start_next() -> Option<str> {
+        held.with { mut h =>
+            let found: Option<str> = .None
+            for i in 1..=h.job_count {
+                let id = "job_$i"
+                if h.jobs.remove(id) is .Some(j) {
+                    let job = j.clone()
+                    let take = found.is_none() && job.state == "queued"
+                    if take {
+                        job.state = "running"
+                        found = .Some(id.clone())
+                    }
+                    h.jobs.insert(id.clone(), move job)
+                }
+            }
+            found
+        }
+    }
+    fn task(id: str) -> Option<Task> {
+        held.with { mut h =>
+            let found: Option<Task> = .None
+            if h.jobs.get_view(id) is .Some(j) { found = .Some(j.task.clone()) }
+            found
+        }
+    }
+    fn job_progress(id: str, progress: u64, total: u64) {
+        held.with { mut h =>
+            if h.jobs.remove(id) is .Some(j) {
+                let job = j.clone()
+                job.progress = progress
+                job.total = total
+                h.jobs.insert(id.clone(), move job)
+            }
+        }
+    }
+    fn finish_job(id: str, error: str) {
+        held.with { mut h =>
+            if h.jobs.remove(id) is .Some(j) {
+                let job = j.clone()
+                job.state = if error.is_empty() { "succeeded" } else { "failed" }
+                job.error = error.clone()
+                h.jobs.insert(id.clone(), move job)
+            }
+        }
+    }
+    fn trained(id: str) -> Option<str> {
+        held.with { mut h =>
+            let found: Option<str> = .None
+            if h.jobs.get_view(id) is .Some(j) {
+                if j.state == "succeeded" {
+                    match j.task {
+                        .Moonshine { recordings, check, output } => found = .Some(output.clone())
+                        .Parakeet { recordings, check, output, source, start_from, rounds } => found = .Some(output.clone())
+                        _ => {}
+                    }
+                }
+            }
+            found
+        }
+    }
+    fn next_output() -> str {
+        held.with { mut h =>
+            h.output_count += 1
+            "run_${h.output_count}"
+        }
+    }
+    fn replay(key: str) -> Option<Kept> {
+        held.with { mut h =>
+            let found: Option<Kept> = .None
+            if h.kept.get_view(key) is .Some(k) {
+                found = .Some(Kept { body_hash: k.body_hash.clone(), status: k.status, content_type: k.content_type.clone(), body: k.body.clone(), location: k.location.clone() })
+            }
+            found
+        }
+    }
+    fn remember(key: str, kept: Kept) {
+        held.with { mut h => if h.kept.len() < 1000 { h.kept.insert(key.clone(), kept.clone()) } }
     }
 }

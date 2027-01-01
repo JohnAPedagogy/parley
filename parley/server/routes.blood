@@ -133,6 +133,28 @@ fn voice_of(body: Option<VoiceBody>) -> Option<parley.Voice> needs { Store } {
 pub fn answer(req: Request, limits: Limits) -> Response needs { parley.Speech, Store, std.Log } {
     if !token_matches(req.token, limits.token) { return problem(401, "unauthorised", "A bearer token is needed.") }
     if req.body.len() > limits.body_bytes { return problem(413, "too_large", "The body is too large.") }
+    if req.key.is_empty() || req.method != "POST" { return routed(req, limits) }
+    let key = "${req.path} ${req.key}"
+    let hash = digest(req.body.view_of())
+    if Store.replay(key) is .Some(kept) {
+        if kept.body_hash != hash { return problem(409, "key_reused", "This key was used for another request.") }
+        return Response { status: kept.status, content_type: kept.content_type.clone(), body: kept.body.clone(), location: kept.location.clone() }
+    }
+    let response = routed(req, limits)
+    // A refusal that may pass later is not kept.
+    if response.status < 429 { Store.remember(key, Kept { body_hash: move hash, status: response.status, content_type: response.content_type.clone(), body: response.body.clone(), location: response.location.clone() }) }
+    response
+}
+
+priv fn digest(body: [u8]) -> str {
+    let sum = std.crypto.Sha256.new()
+    sum.update(body)
+    let bytes: Vec<u8> = []
+    for b in sum.finish() { bytes.push(b) }
+    std.enc.base64_str(bytes, .Standard)
+}
+
+priv fn routed(req: Request, limits: Limits) -> Response needs { parley.Speech, Store, std.Log } {
     let parts = req.path.split("/")
     // A path starts with "/", so the first part is empty.
     if parts.len() < 3 || parts[1] != "v1" { return missing() }

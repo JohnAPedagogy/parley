@@ -8,6 +8,7 @@ pub fn from_http(req: http.Request) -> Request {
         query: text_of(req.query()),
         token: req.bearer() ?? "",
         body: req.body_bytes().to_vec(),
+        key: req.header("Idempotency-Key") ?? "",
     }
 }
 
@@ -25,16 +26,19 @@ priv fn text_of(bytes: [u8]) -> str {
 }
 
 /// Parley's routes as an HTTP application. It registers no route of its own: `answer` reads the path.
-pub layer Server.App(move limits: Limits): http.App needs { parley.Speech, Store, std.Log } {
+pub layer Server.App(move limits: Limits): http.App needs { parley.Speech, Store, std.Log, parley.models.Web, std.sys.Process } {
     fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
 
     fn handle(mut req: http.Request) -> http.Response {
-        to_http(answer(from_http(req), limits))
+        let asked = from_http(req)
+        // Jobs are done when a caller asks after one: that request waits for the work.
+        if asked.method == "GET" && asked.path.starts_with("/v1/jobs/") && asked.token == limits.token { work(limits) }
+        to_http(answer(asked, limits))
     }
 }
 
 /// Serves parley on 127.0.0.1 only, until the process is stopped.
-pub fn serve(port: u16, move limits: Limits) needs { parley.Speech, Store, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, http.RouteConflict } {
+pub fn serve(port: u16, move limits: Limits) needs { parley.Speech, Store, std.Log, parley.models.Web, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, http.RouteConflict } {
     // The HTTP package refuses bodies over 1 MiB unless told otherwise.
     let config = http.Config { max_body: limits.body_bytes }
     provide { Server.App(move limits) } {

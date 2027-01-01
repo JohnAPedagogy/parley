@@ -31,13 +31,18 @@ test "the adapter reads method, path, query and token" {
     }
 }
 
+layer NoWeb: parley.models.Web {
+    fn save(file: parley.RemoteFile, path: str) fails { parley.Failure } {}
+}
+
 test "the server answers through parley, and refuses a wrong token" {
-    provide { parley.Speech.Scripted([]), Store.Memory, std.Log.Null } {
+    provide { std.sys.Host } { provide { parley.Speech.Scripted([]), Store.Memory, std.Log.Null, NoWeb } {
         provide { Server.App(Limits { token: "secret" }) } {
             let refused = http.call_req(http.TestReq.post("/v1/transcriptions").bearer("wrong"))
             assert refused.status == 401u16
             let voices = http.call_req(http.TestReq.get("/v1/voices").bearer("secret"))
             assert voices.status == 200u16
         }
+    }
     }
 }

@@ -7,6 +7,7 @@ Package {
         Dep { name: "parley.moonshine", allow_ffi: true, caps: [.Env] },
         Dep { name: "parley.native", allow_ffi: true, caps: [.Env] },
         Dep { name: "parley.nemo", allow_ffi: true, caps: [.Env] },
+        Dep { name: "parley.models", allow_ffi: true, caps: [.Fs, .Env, .Clock] },
         Dep { name: "parley.server", caps: [.Fs, .Env, .Clock, .Net, .Process, .Random, .Scheduler] },
     ]
 }

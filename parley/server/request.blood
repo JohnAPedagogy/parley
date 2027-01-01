@@ -7,6 +7,8 @@ pub struct Request {
     pub query: str
     pub token: str
     pub body: Vec<u8>
+    /// The Idempotency-Key header, or empty.
+    pub key: str = ""
 }
 
 pub struct Response {
@@ -27,4 +29,17 @@ pub struct Limits {
     pub consents: Vec<str> = []
     /// How many listeners, replies and talks may be open at once.
     pub max_live: u64 = 16
+    /// Whether callers may download models, and train and convert them.
+    pub downloads: bool = false
+    pub training: bool = false
+    /// Where downloaded models and training results go.
+    pub models: str = "models"
+    pub work: str = "work"
+    /// The recordings and source folders that callers may name.
+    pub datasets: Vec<Named> = []
+    pub sources: Vec<Named> = []
+    /// The Python that training jobs start.
+    pub python: Vec<str> = ["python"]
+    /// How many jobs may wait.
+    pub max_jobs: u64 = 8
 }

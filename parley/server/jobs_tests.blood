@@ -1,0 +1,68 @@
+namespace parley.server
+
+// A download that only counts. A file whose address ends in "broken" fails.
+layer Pretend: parley.models.Web {
+    fn save(file: parley.RemoteFile, path: str) fails { parley.Failure } {
+        if path.contains("broken") { fail parley.Failure.Ended }
+    }
+}
+
+priv fn operator() -> Limits {
+    Limits { token: "secret", downloads: true, training: true, work: "out", datasets: [Named { id: "week1", path: "data/week1.json" }], sources: [Named { id: "nemo", path: "src/nemo" }], max_jobs: 2 }
+}
+
+priv fn job_call(method: str, path: str, json: str, key: str = "") -> Response needs { parley.Speech, Store, std.Log } {
+    answer(Request { method: method.clone(), path: path.clone(), query: "", token: "secret", body: std.bytes.of_str(json), key: key.clone() }, operator())
+}
+
+priv fn words(r: Response) -> str { std.text.from_utf8_slice(r.body.view_of()) catch { std.Malformed { .. } => "" } }
+
+priv fn run_next() needs { parley.Speech, Store, parley.models.Web, std.sys.Process, std.Log } { work(operator()) }
+
+test "a download is a job, and runs only when the worker takes it" {
+    provide { std.sys.Host } { provide { parley.Speech.Scripted([]), Store.Memory, std.Log.Null, Pretend } {
+        let made = job_call("POST", "/v1/models/moonshine-medium-streaming-en/downloads", "{}")
+        assert made.status == 202 && made.location == "/v1/jobs/job_1"
+        assert words(job_call("GET", "/v1/jobs/job_1", "")).contains("\"state\":\"queued\"")
+        run_next()
+        let done = words(job_call("GET", "/v1/jobs/job_1", ""))
+        assert done.contains("\"state\":\"succeeded\"") && done.contains("\"progress\":2") && done.contains("\"total\":2")
+        // A job that has finished cannot be cancelled.
+        assert job_call("DELETE", "/v1/jobs/job_1", "").status == 409
+    } }
+}
+
+test "a queued job can be cancelled, and only so many wait" {
+    provide { std.sys.Host } { provide { parley.Speech.Scripted([]), Store.Memory, std.Log.Null, Pretend } {
+        assert job_call("POST", "/v1/models/a/downloads", "{}").status == 202
+        assert job_call("POST", "/v1/models/b/downloads", "{}").status == 202
+        assert job_call("POST", "/v1/models/c/downloads", "{}").status == 429
+        assert job_call("DELETE", "/v1/jobs/job_1", "").status == 204
+        assert words(job_call("GET", "/v1/jobs/job_1", "")).contains("\"state\":\"cancelled\"")
+        run_next()
+        assert words(job_call("GET", "/v1/jobs/job_2", "")).contains("\"state\":\"succeeded\"")
+        assert job_call("GET", "/v1/jobs/job_9", "").status == 404
+    } }
+}
+
+test "downloads and training need the operator's permission and known names" {
+    provide { parley.Speech.Scripted([]), Store.Memory, std.Log.Null } {
+        let shut = answer(Request { method: "POST", path: "/v1/models/a/downloads", query: "", token: "secret", body: std.bytes.of_str("{}") }, Limits { token: "secret" })
+        assert shut.status == 403
+        let training = answer(Request { method: "POST", path: "/v1/training/moonshine", query: "", token: "secret", body: std.bytes.of_str("{}") }, Limits { token: "secret" })
+        assert training.status == 403
+        assert job_call("POST", "/v1/training/moonshine", "{\"recordings\":\"../etc\",\"check\":\"week1\"}").status == 404
+        assert job_call("POST", "/v1/conversions", "{\"source_id\":\"nemo\",\"model\":\"job_9\",\"format\":\"onnx\"}").status == 422
+        assert job_call("POST", "/v1/training/moonshine", "{\"recordings\":\"week1\",\"check\":\"week1\"}").status == 202
+        assert job_call("POST", "/v1/training/parakeet", "{\"recordings\":\"week1\",\"check\":\"week1\",\"source_id\":\"nemo\",\"start_from\":\"week1\"}").status == 202
+    }
+}
+
+test "the same key and body give the same answer, and a changed body is refused" {
+    provide { parley.Speech.Scripted([]), Store.Memory, std.Log.Null } {
+        let first = job_call("POST", "/v1/models/a/downloads", "{}", "k1")
+        let again = job_call("POST", "/v1/models/a/downloads", "{}", "k1")
+        assert words(first) == words(again) && again.location == "/v1/jobs/job_1"
+        assert job_call("POST", "/v1/models/a/downloads", "{\"x\":1}", "k1").status == 409
+    }
+}

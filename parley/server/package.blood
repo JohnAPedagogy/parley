@@ -3,5 +3,5 @@ Package {
     name: "parley.server"
     caps: [.Fs, .Env, .Clock, .Net, .Process, .Random, .Scheduler]
     test_caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Random, .Net, .Scheduler]
-    deps: [Dep { name: "parley", allow_ffi: true, caps: [.Fs, .Env, .Clock] }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    deps: [Dep { name: "parley", allow_ffi: true, caps: [.Fs, .Env, .Clock] }, Dep { name: "parley.models", allow_ffi: true, caps: [.Fs, .Env, .Clock] }, Dep { name: "parley.train", caps: [.Fs, .Env, .Clock, .Process] }, Dep { name: "parley.python", caps: [.Fs, .Env, .Clock, .Process] }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
 }

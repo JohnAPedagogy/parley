@@ -1,5 +1,11 @@
 namespace serve
 
+// Downloading needs a secure connection library that this sample does not carry, so it downloads nothing.
+// A program that allows downloads provides `parley.web.Http` here and sets `downloads` in the limits.
+layer NoDownloads: parley.models.Web {
+    fn save(file: parley.RemoteFile, path: str) fails { parley.Failure } { fail parley.Failure.Ended }
+}
+
 /// Serves parley on 127.0.0.1. PARLEY_TOKEN is required. PARLEY_PORT is 8080 and PARLEY_MODELS is "models" unless set.
 pub fn main() -> u8 {
     provide { std.sys.Host } {
@@ -15,7 +21,7 @@ pub fn main() -> u8 {
             return 2
         }
         let setup = parley.Setup { models: std.sys.Env.var("PARLEY_MODELS") ?? "models" }
-        provide { parley.Sys } { provide { parley.Device.None, std.Log.Null } { provide { parley.Speech.Live(move setup), parley.server.Store.Memory } {
+        provide { parley.Sys } { provide { parley.Device.None, std.Log.Null, NoDownloads } { provide { parley.Speech.Live(move setup), parley.server.Store.Memory } {
             std.sys.Stdio.eprintln("Listening on http://127.0.0.1:$port")
             try { parley.server.serve(port.to_u16(), parley.server.Limits { token: token.clone() })? } catch {
                 _ => {

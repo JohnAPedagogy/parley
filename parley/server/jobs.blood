@@ -1,0 +1,139 @@
+namespace parley.server
+
+// Long work: downloads, training and conversion. A request only puts a job in the queue; `work` does it. So `answer`
+// itself can neither go to the internet nor start a program.
+
+/// A folder or file that the operator lets callers use, under a name. Callers never send paths.
+pub struct Named {
+    pub id: str
+    pub path: str
+}
+
+/// What a job is to do, with the operator's paths already looked up.
+pub enum Task {
+    Download { model: str }
+    Moonshine { recordings: str, check: str, output: str }
+    Parakeet { recordings: str, check: str, output: str, source: str, start_from: str, rounds: u32 }
+    Convert { source: str, model: str, output: str }
+}
+
+/// A job and how far it is. `state` is queued, running, succeeded, failed or cancelled.
+pub struct Queued {
+    pub task: Task
+    pub state: str
+    pub progress: u64 = 0
+    pub total: u64 = 0
+    pub error: str = ""
+}
+
+@derive(std.Json)
+struct TrainBody { recordings: str, check: str, source_id: Option<str>, start_from: Option<str>, rounds: Option<u32> }
+
+@derive(std.Json)
+struct ConvertBody { source_id: str, model: str, format: str }
+
+@derive(std.Json)
+struct JobMade { job_id: str, state: str }
+
+@derive(std.Json)
+struct JobInfo { job_id: str, state: str, progress: u64, total: u64, result: str, error: str }
+
+priv fn path_of(all: Vec<Named>, id: str) -> Option<str> {
+    for n in all { if n.id == id { return .Some(n.path.clone()) } }
+    .None
+}
+
+priv fn queue(move task: Task, limits: Limits) -> Response needs { Store } {
+    if Store.waiting() >= limits.max_jobs { return too_many() }
+    let id = Store.add_job(task)
+    json(202, std.json.encode(JobMade { job_id: id.clone(), state: "queued" }), "/v1/jobs/$id")
+}
+
+// A download's job. The model's name is one of the catalogue's; the worker refuses any other.
+fn download_route(model: str, limits: Limits) -> Response needs { Store } {
+    if !limits.downloads { return forbidden("Downloading models is not allowed here.") }
+    queue(Task.Download { model: model.clone() }, limits)
+}
+
+fn training_route(req: Request, kind: str, limits: Limits) -> Response needs { Store } {
+    if !limits.training { return forbidden("Training is not allowed here.") }
+    let body = try { std.json.decode_bytes<TrainBody>(req.body.view_of())? } catch {
+        std.json.Bad { .. } => return problem(400, "bad_request", "Send JSON with recordings and check.")
+    }
+    let .Some(recordings) = path_of(limits.datasets, body.recordings) else { return unknown() }
+    let .Some(check) = path_of(limits.datasets, body.check) else { return unknown() }
+    let output = "${limits.work}/${Store.next_output()}"
+    if kind == "moonshine" { return queue(Task.Moonshine { recordings: move recordings, check: move check, output: move output }, limits) }
+    let .Some(source) = path_of(limits.sources, body.source_id ?? "") else { return unknown() }
+    let .Some(start_from) = path_of(limits.datasets, body.start_from ?? "") else { return unknown() }
+    let rounds = body.rounds ?? 10
+    if rounds == 0 || rounds > 1000 { return problem(422, "invalid_value", "rounds is from 1 to 1000.", "rounds") }
+    queue(Task.Parakeet { recordings: move recordings, check: move check, output: move output, source: move source, start_from: move start_from, rounds: rounds }, limits)
+}
+
+fn conversion_route(req: Request, limits: Limits) -> Response needs { Store } {
+    if !limits.training { return forbidden("Conversion is not allowed here.") }
+    let body = try { std.json.decode_bytes<ConvertBody>(req.body.view_of())? } catch {
+        std.json.Bad { .. } => return problem(400, "bad_request", "Send JSON with source_id, model and format.")
+    }
+    if body.format != "gguf" { return problem(422, "unsupported_capability", "Only gguf can be written.", "format") }
+    let .Some(source) = path_of(limits.sources, body.source_id) else { return unknown() }
+    // The model is what an earlier training job of this server made.
+    let .Some(trained) = Store.trained(body.model) else { return unknown() }
+    queue(Task.Convert { source: move source, model: "$trained/model.nemo", output: "$trained/model.gguf" }, limits)
+}
+
+fn job_route(req: Request, id: str) -> Response needs { Store } {
+    if req.method == "GET" {
+        let .Some(info) = Store.job_info(id) else { return unknown() }
+        return json(200, std.json.encode(info))
+    }
+    if req.method != "DELETE" { return wrong_method() }
+    let .Some(cancelled) = Store.cancel(id) else { return unknown() }
+    if cancelled { no_content() } else { problem(409, "finished", "The job is no longer waiting.") }
+}
+
+priv fn download_task(model: str, limits: Limits, id: str) -> str needs { parley.Speech, Store, parley.models.Web } {
+    try {
+        let files = parley.models.files_for(model)?
+        Store.job_progress(id, 0, files.len())
+        parley.models.fetch_files(files, "${limits.models}/$model", { done, total => {} })?
+        Store.job_progress(id, files.len(), files.len())
+        ""
+    } catch {
+        parley.Failure.NoModel { .. } => "There is no such model."
+        _ => "The download did not finish. Ask again to go on with it."
+    }
+}
+
+// The message of a failure is kept short: the program's own trace can hold paths.
+priv fn python_task(task: Task, limits: Limits) -> str needs { std.sys.Process } {
+    try {
+        let python = parley.python.open(limits.python.clone())?
+        defer parley.python.Session.close(move python)
+        match task {
+            .Moonshine { recordings, check, output } => {
+                parley.train.moonshine(mut python, parley.train.Job { recordings: recordings.clone(), check: check.clone(), output: output.clone() })?
+            }
+            .Parakeet { recordings, check, output, source, start_from, rounds } => {
+                parley.train.parakeet(mut python, parley.train.Job { recordings: recordings.clone(), check: check.clone(), output: output.clone() }, source, start_from, rounds)?
+            }
+            .Convert { source, model, output } => parley.train.convert(mut python, source, model, output)?
+            .Download { model } => {}
+        }
+        ""
+    } catch {
+        parley.python.Error { .. } => "The program for this job failed."
+    }
+}
+
+/// Does the oldest waiting job, if there is one. A server calls it where it may take a long time.
+pub fn work(limits: Limits) needs { parley.Speech, Store, parley.models.Web, std.sys.Process } {
+    let .Some(id) = Store.start_next() else { return }
+    let .Some(task) = Store.task(id) else { return }
+    let error = match task {
+        .Download { model } => download_task(model, limits, id)
+        _ => python_task(task, limits)
+    }
+    Store.finish_job(id, error)
+}
