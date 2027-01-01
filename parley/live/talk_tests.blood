@@ -1,0 +1,31 @@
+namespace parley
+
+// A whole turn of a conversation with the real engines, with WAV files as the microphone and the loudspeaker.
+
+priv fn answer_file(folder: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {
+    let path = "$folder/answer.wav"
+    let clip = asset("two_cities_16k.wav")?
+    Sound.part(clip, 0, 80000).write(path)?
+    path
+}
+
+@tag("models") @timeout(ms: 900000)
+test "a recorded answer after a spoken question returns its text" {
+    provide { std.sys.Host } { provide { Sys } {
+        let folder = std.r#test.TempDir.with_prefix("parley-talk")?
+        defer std.r#test.TempDir.close(move folder)?
+        let answer = answer_file(folder.path())?
+        let spoken = "${folder.path()}/spoken.wav"
+        provide { Said.Kept } { provide { std.Log.Noting } { provide { Device.Files(answer.clone(), spoken.clone()) } { provide { Speech.Live(real_setup()) } {
+            let talk = Talk.open()?
+            defer Talk.close(move talk)
+            let heard = talk.ask("How would you describe the times?")?
+            assert std.text.ascii_lower_str(heard.text).contains("best of times")
+            assert !heard.sound.samples.is_empty()
+            assert Said.all().contains("said: How would you describe the times?|")
+            assert Said.all().contains("loaded ")
+            assert Said.all().contains("heard: ")
+        } } } }
+        assert !Sound.read(spoken)?.samples.is_empty()
+    } }
+}

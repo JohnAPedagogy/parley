@@ -1,7 +1,7 @@
 namespace parley
 
 /// The real engines. Models are read from `setup.models`, opened on first use and kept open.
-pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std.sys.Clock, parley.moonshine.Library, parley.nemo.Library, parley.native.Turns } {
+pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std.sys.Clock, parley.moonshine.Library, parley.nemo.Library, parley.native.Turns, std.Log } {
     // Calls to one Moonshine model wait for each other, so one lock covers the models and their key words.
     let models: std.sync.Mutex<Map<str, Opened>> = std.sync.Mutex.new(Map.new<str, Opened>())
     // Open Parakeet models, under their file. Calls wait for each other.
@@ -96,6 +96,7 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
         let stream = models.with { mut open =>
             if !open.contains(key) {
                 let handle = open_moonshine(pick, settings)?
+                    std.Log.info("loaded ${pick.name}")
                 open.insert(key.clone(), Opened { handle: handle })
             }
             let handle = handle_of(open, key)
@@ -283,6 +284,7 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
             let found = models.with { mut open =>
                 if !open.contains(key) {
                     let handle = open_moonshine(pick, settings)?
+                    std.Log.info("loaded ${pick.name}")
                     open.insert(key.clone(), Opened { handle: handle })
                 }
                 let model = open.remove(key).unwrap_or(Opened { handle: -1 })
