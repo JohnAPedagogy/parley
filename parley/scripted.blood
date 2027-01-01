@@ -10,4 +10,8 @@ pub layer Speech.Scripted(move script: Vec<str>): Speech {
         Transcript { lines: move lines, model: if how.model == .Auto { .Parakeet } else { how.model }, language: how.language.clone() }
     }
     fn languages() -> Vec<str> { ["en"] }
+    fn voices(language: str) -> Vec<str> { ["kokoro_af_heart"] }
+    // A tenth of a second of silence for any text.
+    fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound { Sound { samples: Vec.filled(2400, 0.0), rate: 24000 } }
+    fn play(sound: Sound) {}
 }

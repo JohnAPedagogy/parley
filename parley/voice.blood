@@ -1,0 +1,27 @@
+namespace parley
+
+/// How to speak: whose voice, in which language, and how fast.
+pub struct Voice {
+    pub name: str = "kokoro_af_heart"
+    pub language: str = "en_us"
+    pub speed: f64 = 1.0
+    /// Set by `copy_voice`. When present, it is used instead of `name`.
+    pub sample: Option<Sound> = .None
+    pub settings: Vec<Setting> = []
+}
+
+/// The names of the voices that are on this computer for a language.
+pub fn voices(language: str = "en_us") -> Vec<str> needs { Speech } fails { Failure } { Speech.voices(language)? }
+
+/// The text as sound.
+pub fn synthesize(text: str, voice: Voice = Voice {}) -> Sound needs { Speech } fails { Failure } {
+    Speech.synthesize(text, voice, false)?
+}
+
+/// Plays a sound on the loudspeaker.
+pub fn play(sound: Sound) needs { Speech } fails { Failure } { Speech.play(sound)? }
+
+/// Speaks the text.
+pub fn say(text: str, voice: Voice = Voice {}) needs { Speech } fails { Failure } {
+    play(synthesize(text, voice)?)?
+}

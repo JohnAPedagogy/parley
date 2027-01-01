@@ -1,0 +1,68 @@
+namespace parley
+
+test "load passes configuration through, for a voice" {
+    let options = voice_options(Setup { models: "/m" }, Voice { speed: 1.1, settings: [Setting { name: "top_k", value: "3" }] })
+    assert options.len() == 4
+    assert options[0].name == "g2p_root" && options[0].value == "/m/moonshine/tts"
+    assert options[1].name == "voice" && options[1].value == "kokoro_af_heart"
+    assert options[2].name == "speed" && options[2].value == "1.1"
+    assert options[3].name == "top_k" && options[3].value == "3"
+    assert voice_options(Setup { models: "/m" }, Voice {}).len() == 2
+}
+
+test "load is idempotent, for a voice" {
+    let open: Map<str, i32> = Map.new<str, i32>()
+    let opened: u64 = 0
+    let first = kept(mut open, "en_us af", { =>
+        opened += 1
+        7
+    })
+    let second = kept(mut open, "en_us af", { =>
+        opened += 1
+        8
+    })
+    assert first == 7 && second == 7 && opened == 1
+}
+
+@tag("models") @timeout(ms: 300000)
+test "tts synthesizes wav" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        assert synthesize("Hello world")?.wav().len() > 10000
+        let short = synthesize("Hi.")?
+        let long = synthesize("This sentence has a good many more words in it than the other one does.")?
+        assert short.rate == long.rate
+        assert short.samples.len() <= long.samples.len()
+    } } } }
+}
+
+@tag("models") @timeout(ms: 300000)
+test "the en_us voice catalog lists kokoro voices" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        assert voices()?.contains("kokoro_af_heart")
+    } } } }
+}
+
+@tag("models") @timeout(ms: 300000)
+test "a failure to create reports the native message" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let said = try { let _ = synthesize("Hello.", Voice { settings: [Setting { name: "g2p_root", value: "D:/nothing/here" }] })?
+            "" } catch {
+            Failure.Engine { model, code, message } => if code < 0 { message.clone() } else { "" }
+            e => ""
+        }
+        assert !said.is_empty()
+    } } } }
+}
+
+// The engine would speak with its default voice instead.
+@tag("models") @timeout(ms: 300000)
+test "an unknown voice is refused, not replaced" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let said = try { let _ = synthesize("Hello.", Voice { name: "kokoro_no_such_voice" })?
+            "" } catch {
+            Failure.NoModel { name, fix } => fix.clone()
+            e => ""
+        }
+        assert said.contains("kokoro_af_heart")
+    } } } }
+}

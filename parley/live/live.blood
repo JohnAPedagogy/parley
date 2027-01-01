@@ -4,6 +4,8 @@ namespace parley
 pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, parley.moonshine.Library } {
     // Calls to one Moonshine model wait for each other, so one lock covers the models and their key words.
     let models: std.sync.Mutex<Map<str, Opened>> = std.sync.Mutex.new(Map.new<str, Opened>())
+    // The open voices, under their language and options.
+    let speakers: std.sync.Mutex<Map<str, i32>> = std.sync.Mutex.new(Map.new<str, i32>())
 
     fn transcribe(sound: Sound, how: Hearing) -> Transcript fails { Failure } {
         if how.speakers { fail Failure.Unsupported { what: "speakers are not told apart yet" } }
@@ -30,4 +32,30 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, par
     }
 
     fn languages() -> Vec<str> fails { Failure } { ["ar", "de", "en", "es", "ja", "ko", "tl", "uk", "vi", "zh"] }
+
+    fn voices(language: str) -> Vec<str> fails { Failure } { installed_voices(setup, language)? }
+
+    fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound fails { Failure } {
+        if voice.sample.is_some() { fail Failure.Unsupported { what: "copied voices are not spoken yet" } }
+        let key = open_voice_name(setup, voice)
+        // The engine speaks with its default voice when it does not know a name, so the name is checked first.
+        let unopened = speakers.with { mut open => !open.contains(key) }
+        if unopened {
+            let installed = installed_voices(setup, voice.language)?
+            if !installed.is_empty() && !installed.contains(voice.name) {
+                fail Failure.NoModel { name: voice.name.clone(), fix: "choose one of: ${std.text.join(installed, ", ")}" }
+            }
+        }
+        let spoken = try {
+            speakers.with { mut open =>
+                let handle = kept(mut open, key, { => parley.moonshine.Library.open_voice(voice.language, voice_options(setup, voice))? })?
+                if phonemes { parley.moonshine.Library.speak_phonemes(handle, text, [])? } else { parley.moonshine.Library.speak(handle, text, [])? }
+            }
+        } catch {
+            parley.moonshine.Error { code, message } => fail Failure.Engine { model: voice.name.clone(), code: code, message: message.clone() }
+        }
+        Sound { samples: spoken.samples.clone(), rate: spoken.rate }
+    }
+
+    fn play(sound: Sound) fails { Failure } { fail Failure.Unsupported { what: "this build cannot play sound yet" } }
 }

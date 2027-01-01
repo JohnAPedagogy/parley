@@ -1,0 +1,50 @@
+namespace parley
+
+// Moonshine's voices.
+
+priv fn voice_folder(setup: Setup) -> str { "${setup.models}/moonshine/tts" }
+
+priv fn voice_options(setup: Setup, voice: Voice) -> Vec<parley.moonshine.Pair> {
+    let options = [parley.moonshine.Pair { name: "g2p_root", value: voice_folder(setup) }, parley.moonshine.Pair { name: "voice", value: voice.name.clone() }]
+    if voice.speed != 1.0 { options.push(parley.moonshine.Pair { name: "speed", value: "${voice.speed}" }) }
+    for s in voice.settings { options.push(parley.moonshine.Pair { name: s.name.clone(), value: s.value.clone() }) }
+    options
+}
+
+// The handle kept under `key`, opening it the first time.
+priv fn kept(mut open: Map<str, i32>, key: str, open_it: () -> i32 fails E) -> i32 fails E {
+    if open.lookup(key) is .Some(handle) { return handle }
+    let handle = open_it()?
+    open.insert(key.clone(), handle)
+    handle
+}
+
+priv fn open_voice_name(setup: Setup, voice: Voice) -> str {
+    let name = "${voice.language}"
+    for o in voice_options(setup, voice) { name.push("\n${o.name}=${o.value}") }
+    name
+}
+
+priv fn installed_voices(setup: Setup, language: str) -> Vec<str> needs { parley.moonshine.Library } fails { Failure } {
+    let options: Vec<parley.moonshine.Pair> = [parley.moonshine.Pair { name: "g2p_root", value: voice_folder(setup) }]
+    let listing = try { parley.moonshine.Library.voices(language, options)? } catch {
+        parley.moonshine.Error { code, message } => fail Failure.Engine { model: "voices", code: code, message: message.clone() }
+    }
+    ready_voices(listing, language)?
+}
+
+// The identifiers of the voices that are ready to use, from the library's list.
+priv fn ready_voices(listing: str, language: str) -> Vec<str> fails { Failure } {
+    let value = try { std.json.decode<std.json.Value>(listing)? } catch {
+        std.json.Bad { .. } => fail Failure.Engine { model: "voices", code: -1, message: "the list of voices is not JSON" }
+    }
+    let found: Vec<str> = []
+    let .Some(all) = value.get_view(language) else { return found }
+    for i in 0..all.len() {
+        let .Some(one) = all.at_view(i) else { continue }
+        let .Some(id) = one.get_view("id") else { continue }
+        let .Some(state) = one.get_view("state") else { continue }
+        if (state.as_str() ?? "") == "found" { found.push(id.as_str() ?? "") }
+    }
+    found
+}

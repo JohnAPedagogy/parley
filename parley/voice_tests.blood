@@ -1,0 +1,29 @@
+namespace parley
+
+// A stand-in whose loudspeaker reports what reached it, by failing with it.
+priv layer Speech.Reporting: Speech {
+    fn transcribe(sound: Sound, how: Hearing) -> Transcript fails { Failure } { fail Failure.Unsupported { what: "not in this stand-in" } }
+    fn languages() -> Vec<str> fails { Failure } { ["en"] }
+    fn voices(language: str) -> Vec<str> fails { Failure } { ["kokoro_af_heart"] }
+    fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound fails { Failure } { Sound { samples: [0.0, 0.0], rate: 24000 } }
+    fn play(sound: Sound) fails { Failure } { fail Failure.Unsupported { what: "played ${sound.samples.len()} samples" } }
+}
+
+test "say() speaks outside of any flow" {
+    provide { Speech.Reporting } {
+        let reached = try { say("Hello.")?
+            "" } catch {
+            Failure.Unsupported { what } => what.clone()
+            e => ""
+        }
+        assert reached == "played 2 samples"
+    }
+}
+
+test "a scripted voice speaks and offers one voice" {
+    provide { Speech.Scripted([]) } {
+        assert voices()? == ["kokoro_af_heart"]
+        assert !synthesize("Hello.")?.samples.is_empty()
+        play(synthesize("Hello.")?)?
+    }
+}
