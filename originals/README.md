@@ -7,4 +7,4 @@ These scripts run the tests of Moonshine and NeMo without changing them, so that
 | `run-moonshine.sh [moonshine folder]` | core, Python, WASM and documentation tests | d8d8fa2 |
 | `run-nemo.sh [nemo-speech folder]` | `pytest --cpu --use_local_test_data tests/` | 9cb0cb0 |
 
-The first run downloads several gigabytes. The baseline has not been recorded yet.
+The first run downloads several gigabytes. The recorded results are in [baseline.md](baseline.md).
