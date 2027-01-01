@@ -1,0 +1,23 @@
+namespace parley
+
+@tag("models") @timeout(ms: 900000)
+test "g2p prints ipa" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let symbols = phonemes("Hello world")?
+        std.sys.Stdio.eprintln("phonemes: $symbols")
+        assert !symbols.trim().is_empty()
+    } } } }
+}
+
+@tag("models") @timeout(ms: 900000)
+test "converts English text to non-empty IPA phonemes" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let first = phonemes("The weather is nice today.", "en_us")?
+        assert !first.trim().is_empty()
+        assert first != "The weather is nice today."
+        assert phonemes("The weather is nice today.", "en_us")? == first
+        // The symbols can be spoken.
+        let spoken = Speech.synthesize(first, Voice {}, true)?
+        assert spoken.samples.len() > 4000
+    } } } }
+}

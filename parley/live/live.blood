@@ -16,6 +16,10 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
     defer close_speakers(speakers)
     let meanings: std.sync.Mutex<Meanings> = std.sync.Mutex.new(Meanings {})
     defer close_meaning_model(meanings)
+    let phonemizers: std.sync.Mutex<Map<str, i32>> = std.sync.Mutex.new(Map.new<str, i32>())
+    defer close_phonemizers(phonemizers)
+
+    fn phonemes(text: str, language: str) -> str fails { Failure } { pronounce(phonemizers, setup, text, language)? }
 
     fn meaning(text: str) -> Vec<f32> fails { Failure } { meaning_of(meanings, setup, text)? }
 

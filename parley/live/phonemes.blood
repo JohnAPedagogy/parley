@@ -1,0 +1,29 @@
+namespace parley
+
+// Moonshine's phonemizers.
+
+// The phonemizer for a language, opened the first time.
+priv fn take_phonemizer(mut open: Map<str, i32>, setup: Setup, code: str) -> i32 needs { parley.moonshine.Library } fails { parley.moonshine.Error } {
+    if open.lookup(code) is .Some(handle) { return handle }
+    let handle = parley.moonshine.Library.open_phonemizer(code, [parley.moonshine.Pair { name: "g2p_root", value: voice_folder(setup) }])?
+    open.insert(code.clone(), handle)
+    handle
+}
+
+priv fn pronounce(phonemizers: std.sync.Mutex<Map<str, i32>>, setup: Setup, text: str, language: str) -> str needs { parley.moonshine.Library } fails { Failure } {
+    let code = if language == "en" { "en_us" } else { language.clone() }
+    let said: Result<str, parley.moonshine.Error> = phonemizers.with { mut open =>
+        try { parley.moonshine.Library.phonemes(take_phonemizer(mut open, setup, code)?, text)? }
+    }
+    match said {
+        .Ok(symbols) => symbols.clone()
+        .Err(e) => fail Failure.Engine { model: "phonemes", code: e.code, message: e.message.clone() }
+    }
+}
+
+priv fn close_phonemizers(phonemizers: std.sync.Mutex<Map<str, i32>>) needs { parley.moonshine.Library } {
+    phonemizers.with { mut open =>
+        open.for_each { code, handle => parley.moonshine.Library.close_phonemizer(handle) }
+        open = Map.new<str, i32>()
+    }
+}

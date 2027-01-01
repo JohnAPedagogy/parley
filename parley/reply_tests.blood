@@ -21,6 +21,7 @@ priv layer Speech.Noting: Speech needs { Calls } {
     fn voices(language: str) -> Vec<str> fails { Failure } { [] }
     fn synthesize(text: str, voice: Voice, phonemes: bool) -> Sound fails { Failure } { Sound { samples: [], rate: 24000 } }
     fn play(sound: Sound) fails { Failure } {}
+    fn phonemes(text: str, language: str) -> str fails { Failure } { text.clone() }
     fn meaning(text: str) -> Vec<f32> fails { Failure } { [] }
     fn turn_finished(sound: Sound) -> f64 fails { Failure } { 0.0 }
     fn echo_cancelled() -> bool { false }

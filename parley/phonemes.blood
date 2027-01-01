@@ -1,0 +1,9 @@
+namespace parley
+
+/// How the text is pronounced, in the symbols of the International Phonetic Alphabet.
+pub fn phonemes(text: str, language: str = "en") -> str needs { Speech } fails { Failure } { Speech.phonemes(text, language)? }
+
+/// Speaks symbols such as `phonemes` gives.
+pub fn say_phonemes(symbols: str, voice: Voice = Voice {}) needs { Speech } fails { Failure } {
+    play(Speech.synthesize(symbols, voice, true)?)?
+}
