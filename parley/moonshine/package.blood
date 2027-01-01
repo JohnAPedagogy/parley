@@ -1,0 +1,11 @@
+/// Moonshine's C library: one Blood function for each C function that parley uses.
+Package {
+    name: "parley.moonshine"
+    caps: [.Env]
+    deps: [Dep { name: "parley.native", allow_ffi: true, caps: [.Env] }]
+    test_caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Random, .Net, .Scheduler]
+    ffi: Ffi {
+        symbols: ["moonshine_*", "strlen", "memcpy", "malloc", "free"]
+        windows: Link { libs: ["moonshine"], lib_dirs: ["lib"], ld_flags: ["-Wl,/DELAYLOAD:moonshine.dll"] }
+    }
+}

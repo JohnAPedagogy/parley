@@ -9,5 +9,6 @@ The engine DLLs (`moonshine.dll`, `onnxruntime.dll` and the C++ runtime) are not
 ```bash
 export BLOOD_DB="$HOME/.parley-blood-db" PARLEY_DLLS="D:/work/Favorites/artefacts/Repos/asr/parley-dlls"
 blood check
-blood test parley
+blood test parley --skip-tag models
+blood test parley --tag models   # needs the models and recordings
 ```

@@ -1,0 +1,402 @@
+namespace parley.moonshine
+
+/// The version of the header that `C` was written from.
+pub const VERSION: i32 = 30000
+
+/// Model architectures, as the header's `MOONSHINE_MODEL_ARCH_*`.
+pub const ARCH_TINY: u32 = 0
+pub const ARCH_BASE: u32 = 1
+pub const ARCH_TINY_STREAMING: u32 = 2
+pub const ARCH_BASE_STREAMING: u32 = 3
+pub const ARCH_SMALL_STREAMING: u32 = 4
+pub const ARCH_MEDIUM_STREAMING: u32 = 5
+
+/// Flags of `transcribe` and `transcribe_stream`.
+pub const FLAG_NONE: u32 = 0
+pub const FLAG_FORCE_UPDATE: u32 = 1
+pub const FLAG_SPELLING: u32 = 2
+
+/// What the library returns when a call fails.
+pub const ERROR_NONE: i32 = 0
+pub const ERROR_UNKNOWN: i32 = -1
+pub const ERROR_INVALID_HANDLE: i32 = -2
+pub const ERROR_INVALID_ARGUMENT: i32 = -3
+
+/// What the library answered instead of a result.
+@derive(Show)
+pub struct Error {
+    pub code: i32
+    pub message: str
+}
+
+/// A named option of a C call.
+pub struct Pair {
+    pub name: str
+    pub value: str
+}
+
+pub struct Word {
+    pub text: str
+    pub start: f32
+    pub end: f32
+    pub confidence: f32
+}
+
+/// A part of a line that one person spoke. Speakers count from 0. `from` and `to` are bytes of the text.
+pub struct Span {
+    pub start: f32
+    pub duration: f32
+    pub speaker: u32
+    pub from: u64
+    pub to: u64
+}
+
+pub struct Line {
+    pub id: u64
+    pub text: str
+    pub start: f32
+    pub duration: f32
+    pub complete: bool
+    pub is_new: bool
+    pub updated: bool
+    pub text_changed: bool
+    pub speakers_changed: bool
+    pub words: Vec<Word>
+    pub spans: Vec<Span>
+}
+
+pub struct Spoken {
+    pub samples: Vec<f32>
+    pub rate: u32
+}
+
+pub enum Next {
+    Chunk { sound: Spoken, text: str, utterance: u64, last: bool }
+    NeedText
+    End
+    Cancelled
+}
+
+pub struct Clip {
+    pub samples: Vec<f32>
+    pub start: f32
+    pub speech: f32
+    pub complete: bool
+}
+
+/// Moonshine's C library in Blood's own types. A test can put a stand-in in its place.
+pub shareable service Library {
+    fn version() -> i32
+    fn error_text(code: i32) -> str
+    fn load(folder: str, kind: u32, options: Vec<Pair>) -> i32 fails { Error }
+    fn free(model: i32)
+    fn set_keyterms(model: i32, terms: str) fails { Error }
+    fn set_context(model: i32, text: str, most: i32) fails { Error }
+    fn transcribe(model: i32, samples: [f32], rate: u32, flags: u32) -> Vec<Line> fails { Error }
+    fn create_stream(model: i32, flags: u32) -> i32 fails { Error }
+    fn free_stream(model: i32, stream: i32)
+    fn start_stream(model: i32, stream: i32) fails { Error }
+    fn stop_stream(model: i32, stream: i32) fails { Error }
+    fn add_audio(model: i32, stream: i32, samples: [f32], rate: u32) fails { Error }
+    fn transcribe_stream(model: i32, stream: i32, flags: u32) -> Vec<Line> fails { Error }
+    fn open_meaning(folder: str, variant: str) -> i32 fails { Error }
+    fn close_meaning(model: i32)
+    fn meaning(model: i32, text: str) -> Vec<f32> fails { Error }
+    fn open_voice(language: str, options: Vec<Pair>) -> i32 fails { Error }
+    /// The library reads `clip` for as long as the voice is open.
+    fn open_voice_from_clip(language: str, clip: [f32], options: Vec<Pair>) -> i32 fails { Error }
+    fn close_voice(voice: i32)
+    fn speak(voice: i32, text: str, options: Vec<Pair>) -> Spoken fails { Error }
+    fn speak_phonemes(voice: i32, symbols: str, options: Vec<Pair>) -> Spoken fails { Error }
+    fn push_text(voice: i32, text: str) fails { Error }
+    fn flush(voice: i32) fails { Error }
+    fn end_input(voice: i32) fails { Error }
+    fn cancel(voice: i32) fails { Error }
+    fn is_streaming(voice: i32) -> bool
+    fn next_chunk(voice: i32) -> Next fails { Error }
+    /// The sentences of a text, as JSON.
+    fn split(language: str, text: str, options: Vec<Pair>) -> str fails { Error }
+    /// The best few seconds of speech, for copying a voice. Needs any open voice.
+    fn clip(voice: i32, samples: [f32], rate: u32, options: Vec<Pair>) -> Clip fails { Error }
+    fn open_phonemizer(language: str, options: Vec<Pair>) -> i32 fails { Error }
+    fn close_phonemizer(phonemizer: i32)
+    fn phonemes(phonemizer: i32, text: str) -> str fails { Error }
+    /// The lists below are JSON, except `phoneme_files`, which is a list with commas.
+    fn speech_files(language: str, options: Vec<Pair>) -> str fails { Error }
+    fn voice_files(languages: str, options: Vec<Pair>) -> str fails { Error }
+    fn phoneme_files(languages: str, options: Vec<Pair>) -> str fails { Error }
+    fn meaning_files(model: str, options: Vec<Pair>) -> str fails { Error }
+    fn speaker_files() -> str fails { Error }
+    fn voices(languages: str, options: Vec<Pair>) -> str fails { Error }
+    fn speech_catalogue() -> str fails { Error }
+    fn meaning_catalogue() -> str fails { Error }
+}
+
+pub layer Library.Real: Library needs { C } {
+    /// The clips of copied voices. The library reads them for as long as the voice is open.
+    let clips: std.sync.Mutex<Map<i32, u64>> = no_clips()
+    fn version() -> i32 { C.get_version() }
+    fn error_text(code: i32) -> str { said(code) }
+    fn load(folder: str, kind: u32, options: Vec<Pair>) -> i32 fails { Error } {
+        provide { std.mem.Arena } { checked(C.load_transcriber(c_text(folder)?, kind, c_pairs(options)?, VERSION))? }
+    }
+    fn free(model: i32) { C.free_transcriber(model) }
+    fn set_keyterms(model: i32, terms: str) fails { Error } {
+        provide { std.mem.Arena } { let _ = checked(C.set_keyterms(model, c_text(terms)?))? }
+    }
+    fn set_context(model: i32, text: str, most: i32) fails { Error } {
+        provide { std.mem.Arena } { let _ = checked(C.set_context(model, c_text(text)?, most))? }
+    }
+    fn transcribe(model: i32, samples: [f32], rate: u32, flags: u32) -> Vec<Line> fails { Error } {
+        let out: u64 = 0
+        let _ = checked(C.transcribe(model, samples, rate.to_i32(), flags, mut out))?
+        lines_at(out)
+    }
+    fn create_stream(model: i32, flags: u32) -> i32 fails { Error } { checked(C.create_stream(model, flags))? }
+    fn free_stream(model: i32, stream: i32) { let _ = C.free_stream(model, stream) }
+    fn start_stream(model: i32, stream: i32) fails { Error } { let _ = checked(C.start_stream(model, stream))? }
+    fn stop_stream(model: i32, stream: i32) fails { Error } { let _ = checked(C.stop_stream(model, stream))? }
+    fn add_audio(model: i32, stream: i32, samples: [f32], rate: u32) fails { Error } {
+        let _ = checked(C.add_audio(model, stream, samples, rate.to_i32(), 0))?
+    }
+    fn transcribe_stream(model: i32, stream: i32, flags: u32) -> Vec<Line> fails { Error } {
+        let out: u64 = 0
+        let _ = checked(C.transcribe_stream(model, stream, flags, mut out))?
+        lines_at(out)
+    }
+    fn open_meaning(folder: str, variant: str) -> i32 fails { Error } {
+        provide { std.mem.Arena } { checked(C.create_embedding_model(c_text(folder)?, 0, c_text(variant)?))? }
+    }
+    fn close_meaning(model: i32) { C.free_embedding_model(model) }
+    fn meaning(model: i32, text: str) -> Vec<f32> fails { Error } {
+        let out: u64 = 0
+        let size: u64 = 0
+        provide { std.mem.Arena } {
+            let _ = checked(C.calculate_embedding(model, c_text(text)?, mut out, mut size, 0))?
+            let numbers = floats_at(out, size)
+            C.free_embedding(out)
+            numbers
+        }
+    }
+    fn open_voice(language: str, options: Vec<Pair>) -> i32 fails { Error } {
+        provide { std.mem.Arena } { checked(C.create_synthesizer(c_text(language)?, [], c_pairs(options)?, VERSION))? }
+    }
+    fn open_voice_from_clip(language: str, clip: [f32], options: Vec<Pair>) -> i32 fails { Error } {
+        provide { std.mem.Arena } {
+            let size = clip.len() * 4
+            let memory = C.reserve(size)
+            errdefer C.release(memory)
+            let _ = C.fill(memory, clip, size)
+            let voice = checked(C.create_synthesizer_from_memory(c_text(language)?, [std.ffi.CStr.as_ptr(c"zipvoice/clone_audio")], [memory], [size], c_pairs(options)?, VERSION))?
+            std.sync.Mutex.with(clips) { mut kept => kept.insert(voice, memory) }
+            voice
+        }
+    }
+    fn close_voice(voice: i32) {
+        C.free_synthesizer(voice)
+        let memory = std.sync.Mutex.with(clips) { mut kept => kept.remove(voice) }
+        if memory is .Some(at) { C.release(at) }
+    }
+    fn speak(voice: i32, text: str, options: Vec<Pair>) -> Spoken fails { Error } {
+        let out: u64 = 0
+        let size: u64 = 0
+        let rate: i32 = 0
+        provide { std.mem.Arena } {
+            let _ = checked(C.text_to_speech(voice, c_text(text)?, c_pairs(options)?, mut out, mut size, mut rate))?
+            taken(out, size, rate)
+        }
+    }
+    fn speak_phonemes(voice: i32, symbols: str, options: Vec<Pair>) -> Spoken fails { Error } {
+        let out: u64 = 0
+        let size: u64 = 0
+        let rate: i32 = 0
+        provide { std.mem.Arena } {
+            let _ = checked(C.phonemes_to_speech(voice, c_text(symbols)?, c_pairs(options)?, mut out, mut size, mut rate))?
+            taken(out, size, rate)
+        }
+    }
+    fn push_text(voice: i32, text: str) fails { Error } {
+        provide { std.mem.Arena } { let _ = checked(C.push_text(voice, c_text(text)?))? }
+    }
+    fn flush(voice: i32) fails { Error } { let _ = checked(C.flush(voice))? }
+    fn end_input(voice: i32) fails { Error } { let _ = checked(C.end_input(voice))? }
+    fn cancel(voice: i32) fails { Error } { let _ = checked(C.cancel(voice))? }
+    fn is_streaming(voice: i32) -> bool { C.is_streaming(voice) > 0 }
+    fn next_chunk(voice: i32) -> Next fails { Error } {
+        let out: u64 = 0
+        match checked(C.next_chunk(voice, 0, mut out))? {
+            0 => chunk_at(out)
+            1 => .NeedText
+            2 => .End
+            _ => .Cancelled
+        }
+    }
+    fn split(language: str, text: str, options: Vec<Pair>) -> str fails { Error } {
+        let out: u64 = 0
+        provide { std.mem.Arena } {
+            let _ = checked(C.split_utterances(c_text(language)?, c_text(text)?, c_pairs(options)?, mut out))?
+            taken_text(out)
+        }
+    }
+    fn clip(voice: i32, samples: [f32], rate: u32, options: Vec<Pair>) -> Clip fails { Error } {
+        let out = CClip { audio_data: 0, audio_length: 0, start_time: 0.0, speech_duration: 0.0, is_complete: 0, transcript: 0 }
+        provide { std.mem.Arena } {
+            let _ = checked(C.extract_speech_clip(samples, rate.to_i32(), voice, c_pairs(options)?, mut out))?
+            let clip = Clip { samples: floats_at(out.audio_data, out.audio_length), start: out.start_time, speech: out.speech_duration, complete: out.is_complete != 0 }
+            if out.audio_data != 0 { C.free_buffer(out.audio_data) }
+            if out.transcript != 0 { C.free_buffer(out.transcript) }
+            clip
+        }
+    }
+    fn open_phonemizer(language: str, options: Vec<Pair>) -> i32 fails { Error } {
+        provide { std.mem.Arena } { checked(C.create_phonemizer(c_text(language)?, [], c_pairs(options)?, VERSION))? }
+    }
+    fn close_phonemizer(phonemizer: i32) { C.free_phonemizer(phonemizer) }
+    fn phonemes(phonemizer: i32, text: str) -> str fails { Error } {
+        let out: u64 = 0
+        let count: u64 = 0
+        provide { std.mem.Arena } {
+            let _ = checked(C.text_to_phonemes(phonemizer, c_text(text)?, [], mut out, mut count))?
+            text_at(out)
+        }
+    }
+    fn speech_files(language: str, options: Vec<Pair>) -> str fails { Error } {
+        let out: u64 = 0
+        provide { std.mem.Arena } {
+            let _ = checked(C.stt_dependencies(c_text(language)?, c_pairs(options)?, mut out))?
+            taken_text(out)
+        }
+    }
+    fn voice_files(languages: str, options: Vec<Pair>) -> str fails { Error } {
+        let out: u64 = 0
+        provide { std.mem.Arena } {
+            let _ = checked(C.tts_dependencies(c_text(languages)?, c_pairs(options)?, mut out))?
+            taken_text(out)
+        }
+    }
+    fn phoneme_files(languages: str, options: Vec<Pair>) -> str fails { Error } {
+        let out: u64 = 0
+        provide { std.mem.Arena } {
+            let _ = checked(C.g2p_dependencies(c_text(languages)?, c_pairs(options)?, mut out))?
+            taken_text(out)
+        }
+    }
+    fn meaning_files(model: str, options: Vec<Pair>) -> str fails { Error } {
+        let out: u64 = 0
+        provide { std.mem.Arena } {
+            let _ = checked(C.embedding_dependencies(c_text(model)?, c_pairs(options)?, mut out))?
+            taken_text(out)
+        }
+    }
+    fn speaker_files() -> str fails { Error } {
+        let out: u64 = 0
+        let _ = checked(C.diarization_dependencies(mut out))?
+        taken_text(out)
+    }
+    fn voices(languages: str, options: Vec<Pair>) -> str fails { Error } {
+        let out: u64 = 0
+        provide { std.mem.Arena } {
+            let _ = checked(C.tts_voices(c_text(languages)?, c_pairs(options)?, mut out))?
+            taken_text(out)
+        }
+    }
+    fn speech_catalogue() -> str fails { Error } {
+        let out: u64 = 0
+        let _ = checked(C.stt_catalog(mut out))?
+        taken_text(out)
+    }
+    fn meaning_catalogue() -> str fails { Error } {
+        let out: u64 = 0
+        let _ = checked(C.embedding_catalog(mut out))?
+        taken_text(out)
+    }
+}
+
+priv fn no_clips() -> std.sync.Mutex<Map<i32, u64>> { std.sync.Mutex.new(Map.new<i32, u64>()) }
+
+priv fn said(code: i32) -> str needs { C } { C.error_to_string(code).to_str() catch { std.Malformed { .. } => "error $code" } }
+
+/// The result of a C call, or the library's own words for what went wrong.
+priv fn checked(code: i32) -> i32 needs { C } fails { Error } {
+    if code < 0 { fail Error { code, message: said(code) } }
+    code
+}
+
+priv fn c_text(text: str) -> std.ffi.CStr needs { std.mem.Arena } fails { Error } {
+    std.ffi.CStr.from_str(text) catch { std.Malformed { at } => fail Error { code: -3, message: "the text has a zero byte at $at" } }
+}
+
+priv fn c_pairs(pairs: Vec<Pair>) -> Vec<COption> needs { std.mem.Arena } fails { Error } {
+    let all: Vec<COption> = []
+    for p in pairs { all.push(COption { name: std.ffi.CStr.as_ptr(c_text(p.name)?), value: std.ffi.CStr.as_ptr(c_text(p.value)?) }) }
+    all
+}
+
+// What the library points at is copied at once, because it may free it at the next call.
+
+priv fn text_at(p: u64) -> str needs { C } {
+    if p == 0 { return "" }
+    let size = C.length(p)
+    if size == 0 { return "" }
+    let bytes: Vec<u8> = Vec.filled(size, 0)
+    let _ = C.copy_bytes(mut bytes, p, size)
+    std.text.from_utf8(bytes) catch { std.Malformed { .. } => "" }
+}
+
+priv fn floats_at(p: u64, count: u64) -> Vec<f32> needs { C } {
+    if p == 0 || count == 0 { return [] }
+    let all: Vec<f32> = Vec.filled(count, 0.0)
+    let _ = C.copy_floats(mut all, p, count * 4)
+    all
+}
+
+priv fn taken(p: u64, count: u64, rate: i32) -> Spoken needs { C } {
+    let samples = floats_at(p, count)
+    if p != 0 { C.free_buffer(p) }
+    Spoken { samples, rate: rate.to_u32() }
+}
+
+priv fn taken_text(p: u64) -> str needs { C } {
+    let text = text_at(p)
+    if p != 0 { C.free_buffer(p) }
+    text
+}
+
+priv fn chunk_at(p: u64) -> Next needs { C } {
+    let c = CChunk { audio_data: 0, audio_data_count: 0, sample_rate: 0, text: 0, utterance_id: 0, is_final: 0 }
+    let _ = C.copy_chunk(mut c, p, std.mem.size_of<CChunk>())
+    .Chunk { sound: Spoken { samples: floats_at(c.audio_data, c.audio_data_count), rate: c.sample_rate.to_u32() }, text: text_at(c.text), utterance: c.utterance_id, last: c.is_final != 0 }
+}
+
+priv fn lines_at(p: u64) -> Vec<Line> needs { C } {
+    let all: Vec<Line> = []
+    if p == 0 { return all }
+    let t = CTranscript { lines: 0, line_count: 0 }
+    let _ = C.copy_transcript(mut t, p, std.mem.size_of<CTranscript>())
+    if t.line_count == 0 { return all }
+    let empty = CLine {
+        text: 0, audio_data: 0, audio_data_count: 0, start_time: 0.0, duration: 0.0, id: 0, is_complete: 0, is_updated: 0, is_new: 0, has_text_changed: 0
+        have_speakers_changed: 0, speaker_spans: 0, speaker_span_count: 0, last_transcription_latency_ms: 0, words: 0, word_count: 0
+    }
+    let lines = Vec.filled(t.line_count, empty)
+    let _ = C.copy_lines(mut lines, t.lines, t.line_count * std.mem.size_of<CLine>())
+    for l in lines {
+        let words: Vec<Word> = []
+        if l.word_count > 0 {
+            let found = Vec.filled(l.word_count, CWord { text: 0, start: 0.0, end: 0.0, confidence: 0.0 })
+            let _ = C.copy_words(mut found, l.words, l.word_count * std.mem.size_of<CWord>())
+            for w in found { words.push(Word { text: text_at(w.text), start: w.start, end: w.end, confidence: w.confidence }) }
+        }
+        let spans: Vec<Span> = []
+        if l.speaker_span_count > 0 {
+            let found = Vec.filled(l.speaker_span_count, CSpan { start_time: 0.0, duration: 0.0, speaker_id: 0, speaker_index: 0, start_char: 0, end_char: 0 })
+            let _ = C.copy_spans(mut found, l.speaker_spans, l.speaker_span_count * std.mem.size_of<CSpan>())
+            for s in found { spans.push(Span { start: s.start_time, duration: s.duration, speaker: s.speaker_index, from: s.start_char, to: s.end_char }) }
+        }
+        all.push(Line {
+            id: l.id, text: text_at(l.text), start: l.start_time, duration: l.duration, complete: l.is_complete != 0, is_new: l.is_new != 0
+            updated: l.is_updated != 0, text_changed: l.has_text_changed != 0, speakers_changed: l.have_speakers_changed != 0, words, spans
+        })
+    }
+    all
+}

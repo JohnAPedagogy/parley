@@ -1,0 +1,99 @@
+namespace parley.moonshine
+
+// The structures of `moonshine-c-api.h`. Pointers are `u64`, and are read only in `library.blood`.
+
+@repr(C) @derive(Copy)
+struct COption { name: u64, value: u64 }
+
+@repr(C) @derive(Copy)
+struct CWord { text: u64, start: f32, end: f32, confidence: f32 }
+
+@repr(C) @derive(Copy)
+struct CSpan { start_time: f32, duration: f32, speaker_id: u64, speaker_index: u32, start_char: u64, end_char: u64 }
+
+@repr(C) @derive(Copy)
+struct CLine {
+    text: u64
+    audio_data: u64
+    audio_data_count: u64
+    start_time: f32
+    duration: f32
+    id: u64
+    is_complete: i8
+    is_updated: i8
+    is_new: i8
+    has_text_changed: i8
+    have_speakers_changed: i8
+    speaker_spans: u64
+    speaker_span_count: u64
+    last_transcription_latency_ms: u32
+    words: u64
+    word_count: u64
+}
+
+@repr(C) @derive(Copy)
+struct CTranscript { lines: u64, line_count: u64 }
+
+@repr(C) @derive(Copy)
+struct CClip { audio_data: u64, audio_length: u64, start_time: f32, speech_duration: f32, is_complete: i32, transcript: u64 }
+
+@repr(C) @derive(Copy)
+struct CChunk { audio_data: u64, audio_data_count: u64, sample_rate: i32, text: u64, utterance_id: u64, is_final: i8 }
+
+/// The functions of `moonshine-c-api.h`, as they are. Only `main` and tests can provide them, through `parley.Sys`.
+pub shareable extern service C {
+    fn get_version() -> i32 = "moonshine_get_version"
+    fn error_to_string(code: i32) -> std.ffi.CStr = "moonshine_error_to_string"
+    fn free_buffer(buffer: u64) = "moonshine_free_buffer"
+    fn load_transcriber(path: std.ffi.CStr, arch: u32, options: [COption], version: i32) -> i32 = "moonshine_load_transcriber_from_files"
+    fn free_transcriber(transcriber: i32) = "moonshine_free_transcriber"
+    fn set_keyterms(transcriber: i32, terms: std.ffi.CStr) -> i32 = "moonshine_transcriber_set_keyterms"
+    fn set_context(transcriber: i32, text: std.ffi.CStr, most: i32) -> i32 = "moonshine_transcriber_set_context"
+    fn transcribe(transcriber: i32, samples: [f32], rate: i32, flags: u32, mut out: u64) -> i32 = "moonshine_transcribe_without_streaming"
+    fn create_stream(transcriber: i32, flags: u32) -> i32 = "moonshine_create_stream"
+    fn free_stream(transcriber: i32, stream: i32) -> i32 = "moonshine_free_stream"
+    fn start_stream(transcriber: i32, stream: i32) -> i32 = "moonshine_start_stream"
+    fn stop_stream(transcriber: i32, stream: i32) -> i32 = "moonshine_stop_stream"
+    fn add_audio(transcriber: i32, stream: i32, samples: [f32], rate: i32, flags: u32) -> i32 = "moonshine_transcribe_add_audio_to_stream"
+    fn transcribe_stream(transcriber: i32, stream: i32, flags: u32, mut out: u64) -> i32 = "moonshine_transcribe_stream"
+    fn create_embedding_model(path: std.ffi.CStr, arch: u32, variant: std.ffi.CStr) -> i32 = "moonshine_create_embedding_model"
+    fn free_embedding_model(model: i32) = "moonshine_free_embedding_model"
+    fn calculate_embedding(model: i32, text: std.ffi.CStr, mut out: u64, mut size: u64, name: u64) -> i32 = "moonshine_calculate_embedding"
+    fn free_embedding(embedding: u64) = "moonshine_free_embedding"
+    fn extract_speech_clip(samples: [f32], rate: i32, synthesizer: i32, options: [COption], mut out: CClip) -> i32 = "moonshine_extract_speech_clip"
+    fn create_synthesizer(language: std.ffi.CStr, files: [u64], options: [COption], version: i32) -> i32 = "moonshine_create_tts_synthesizer_from_files"
+    fn create_synthesizer_from_memory(language: std.ffi.CStr, files: [u64], @ptr memory: [u64], @ptr sizes: [u64], options: [COption], version: i32) -> i32 = "moonshine_create_tts_synthesizer_from_memory"
+    fn free_synthesizer(synthesizer: i32) = "moonshine_free_tts_synthesizer"
+    fn text_to_speech(synthesizer: i32, text: std.ffi.CStr, options: [COption], mut out: u64, mut size: u64, mut rate: i32) -> i32 = "moonshine_text_to_speech"
+    fn phonemes_to_speech(synthesizer: i32, symbols: std.ffi.CStr, options: [COption], mut out: u64, mut size: u64, mut rate: i32) -> i32 = "moonshine_phonemes_to_speech"
+    fn split_utterances(language: std.ffi.CStr, text: std.ffi.CStr, options: [COption], mut out: u64) -> i32 = "moonshine_tts_split_utterances"
+    fn push_text(synthesizer: i32, text: std.ffi.CStr) -> i32 = "moonshine_tts_push_text"
+    fn flush(synthesizer: i32) -> i32 = "moonshine_tts_flush"
+    fn end_input(synthesizer: i32) -> i32 = "moonshine_tts_end_input"
+    fn cancel(synthesizer: i32) -> i32 = "moonshine_tts_cancel"
+    fn is_streaming(synthesizer: i32) -> i32 = "moonshine_tts_is_streaming"
+    fn next_chunk(synthesizer: i32, flags: u32, mut out: u64) -> i32 = "moonshine_tts_next_chunk"
+    fn create_phonemizer(language: std.ffi.CStr, files: [u64], options: [COption], version: i32) -> i32 = "moonshine_create_grapheme_to_phonemizer_from_files"
+    fn free_phonemizer(phonemizer: i32) = "moonshine_free_grapheme_to_phonemizer"
+    fn text_to_phonemes(phonemizer: i32, text: std.ffi.CStr, options: [COption], mut out: u64, mut count: u64) -> i32 = "moonshine_text_to_phonemes"
+    fn stt_dependencies(language: std.ffi.CStr, options: [COption], mut out: u64) -> i32 = "moonshine_get_stt_dependencies"
+    fn tts_dependencies(languages: std.ffi.CStr, options: [COption], mut out: u64) -> i32 = "moonshine_get_tts_dependencies"
+    fn g2p_dependencies(languages: std.ffi.CStr, options: [COption], mut out: u64) -> i32 = "moonshine_get_g2p_dependencies"
+    fn embedding_dependencies(model: std.ffi.CStr, options: [COption], mut out: u64) -> i32 = "moonshine_get_embedding_dependencies"
+    fn diarization_dependencies(mut out: u64) -> i32 = "moonshine_get_diarization_dependencies"
+    fn tts_voices(languages: std.ffi.CStr, options: [COption], mut out: u64) -> i32 = "moonshine_get_tts_voices"
+    fn stt_catalog(mut out: u64) -> i32 = "moonshine_get_stt_catalog"
+    fn embedding_catalog(mut out: u64) -> i32 = "moonshine_get_embedding_catalog"
+    // Plain C, to bring what the library points at into Blood's own memory.
+    fn length(text: u64) -> u64 = "strlen"
+    fn copy_bytes(@ptr mut to: [u8], from: u64, size: u64) -> u64 = "memcpy"
+    fn copy_floats(@ptr mut to: [f32], from: u64, size: u64) -> u64 = "memcpy"
+    fn copy_lines(@ptr mut to: [CLine], from: u64, size: u64) -> u64 = "memcpy"
+    fn copy_words(@ptr mut to: [CWord], from: u64, size: u64) -> u64 = "memcpy"
+    fn copy_spans(@ptr mut to: [CSpan], from: u64, size: u64) -> u64 = "memcpy"
+    fn reserve(size: u64) -> u64 = "malloc"
+    fn release(memory: u64) = "free"
+    fn fill(to: u64, @ptr from: [f32], size: u64) -> u64 = "memcpy"
+    fn copy_transcript(mut to: CTranscript, from: u64, size: u64) -> u64 = "memcpy"
+    fn copy_chunk(mut to: CChunk, from: u64, size: u64) -> u64 = "memcpy"
+}

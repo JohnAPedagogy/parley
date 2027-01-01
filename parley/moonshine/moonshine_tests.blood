@@ -1,0 +1,96 @@
+namespace parley.moonshine
+
+// What the library says about `text`, as the list of utterances it returns.
+priv fn utterances(language: str, text: str) -> str needs { Library } fails { Error } { Library.split(language, text, [])? }
+
+test "the C structures have the sizes of the header" {
+    assert std.mem.size_of<CLine>() == 88
+    assert std.mem.size_of<CWord>() == 24
+    assert std.mem.size_of<CSpan>() == 40
+    assert std.mem.size_of<CTranscript>() == 16
+    assert std.mem.size_of<CClip>() == 40
+    assert std.mem.size_of<CChunk>() == 48
+    assert std.mem.size_of<COption>() == 16
+}
+
+test "ModelArch values match MOONSHINE_MODEL_ARCH_* constants" {
+    assert ARCH_TINY == 0
+    assert ARCH_BASE == 1
+    assert ARCH_TINY_STREAMING == 2
+    assert ARCH_BASE_STREAMING == 3
+    assert ARCH_SMALL_STREAMING == 4
+    assert ARCH_MEDIUM_STREAMING == 5
+}
+
+test "TranscribeFlags are the expected bit flags" {
+    assert FLAG_FORCE_UPDATE == 1
+    assert FLAG_SPELLING == 2
+    assert FLAG_NONE == 0
+    assert (FLAG_FORCE_UPDATE | FLAG_SPELLING) == 3
+}
+
+test "error codes match the C ABI constants" {
+    assert ERROR_NONE == 0
+    assert ERROR_UNKNOWN == -1
+    assert ERROR_INVALID_HANDLE == -2
+    assert ERROR_INVALID_ARGUMENT == -3
+}
+
+test "module exposes a version" {
+    provide { std.sys.Host } { provide { parley.native.C, parley.native.Library.Real, C, Library.Real } {
+        assert Library.version() > 0
+        assert Library.version() == VERSION
+    } }
+}
+
+test "errors carry the library's own words" {
+    provide { std.sys.Host } { provide { parley.native.C, parley.native.Library.Real, C, Library.Real } {
+        let code = try { Library.load("D:/not/there", ARCH_TINY, [])? } catch { Error { code, message } => {
+            assert !message.is_empty()
+            code
+        } }
+        assert code < 0
+        assert Library.error_text(ERROR_INVALID_ARGUMENT) == "Invalid argument"
+    } }
+}
+
+@tag("models")
+test "split say utterances breaks on punct plus space" {
+    provide { std.sys.Host } { provide { parley.native.C, parley.native.Library.Real, C, Library.Real } {
+        assert utterances("en_us", "")? == "[]"
+        assert utterances("en_us", "  ")? == "[]"
+        assert utterances("en_us", "Hello")? == "[\"Hello\"]"
+        assert utterances("en_us", "Hello.")? == "[\"Hello.\"]"
+        assert utterances("en_us", "Hello. World")? == "[\"Hello.\",\"World\"]"
+        assert utterances("en_us", "Hello! World? Yes.")? == "[\"Hello!\",\"World?\",\"Yes.\"]"
+        assert utterances("en_us", "3.14 is pi.")? == "[\"3.14 is pi.\"]"
+        assert utterances("en_us", "Hello.  World")? == "[\"Hello.\",\"World\"]"
+        assert utterances("en_us", "Warning: the core is hot.")? == "[\"Warning:\",\"the core is hot.\"]"
+    } }
+}
+
+@tag("models")
+test "split say utterances keeps abbreviations whole" {
+    provide { std.sys.Host } { provide { parley.native.C, parley.native.Library.Real, C, Library.Real } {
+        assert utterances("en_us", "Dr. Smith is here.")? == "[\"Dr. Smith is here.\"]"
+        assert utterances("en_us", "J. R. R. Tolkien wrote it.")? == "[\"J. R. R. Tolkien wrote it.\"]"
+        assert utterances("en_us", "Bring milk, eggs, etc. Then come home.")? == "[\"Bring milk, eggs, etc. Then come home.\"]"
+        assert utterances("en_us", "It is 3 p.m. now.")? == "[\"It is 3 p.m. now.\"]"
+    } }
+}
+
+@tag("models")
+test "split say utterances handles other scripts" {
+    provide { std.sys.Host } { provide { parley.native.C, parley.native.Library.Real, C, Library.Real } {
+        assert utterances("en_us", "やめて。そこまでだ。")? == "[\"やめて。\",\"そこまでだ。\"]"
+        assert utterances("en_us", "नमस्ते। आप कैसे हैं।")? == "[\"नमस्ते।\",\"आप कैसे हैं।\"]"
+        assert utterances("en_us", "مرحبا؟ كيف حالك؟")? == "[\"مرحبا؟\",\"كيف حالك؟\"]"
+    } }
+}
+
+@tag("models")
+test "split say utterances uses the language abbreviations" {
+    provide { std.sys.Host } { provide { parley.native.C, parley.native.Library.Real, C, Library.Real } {
+        assert utterances("de", "Nimm z.B. den Zug.")? == "[\"Nimm z.B. den Zug.\"]"
+    } }
+}

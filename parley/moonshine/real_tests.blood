@@ -1,0 +1,62 @@
+namespace parley.moonshine
+
+priv fn model_folder() -> str needs { std.sys.Env } {
+    let models = std.sys.Env.var("PARLEY_MODELS") ?? "D:/work/Favorites/artefacts/Repos/asr/models"
+    "$models/moonshine/download.moonshine.ai/model/medium-streaming-en/quantized_26_11_02"
+}
+
+// The samples of a 16 kHz, 16 bit, one channel WAV file with a plain 44 byte header.
+priv fn recording() -> Vec<f32> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let folder = std.sys.Env.var("PARLEY_RECORDINGS") ?? "D:/work/Favorites/artefacts/Repos/asr/moonshine/test-assets"
+    let b = std.sys.Fs.read("$folder/two_cities_16k.wav")?
+    let out: Vec<f32> = []
+    let i: u64 = 44
+    while i + 1 < b.len() {
+        let v = (b[i].to_u32() | (b[i + 1].to_u32() << 8)).to_u64().to_f64()
+        out.push(((if v >= 32768.0 { v - 65536.0 } else { v }) / 32768.0).to_f32())
+        i += 2
+    }
+    out
+}
+
+priv fn joined(lines: Vec<Line>) -> str {
+    let out = ""
+    for line in lines {
+        out.push(line.text)
+        out.push(" ")
+    }
+    out
+}
+
+@tag("models") @timeout(ms: 120000)
+test "a real recording is transcribed" {
+    provide { std.sys.Host } { provide { parley.native.C, parley.native.Library.Real, C, Library.Real } {
+        let folder = model_folder()
+        assert std.sys.Fs.exists(folder)?
+        let model = Library.load(folder, ARCH_MEDIUM_STREAMING, [])?
+        defer { Library.free(model) }
+        let lines = Library.transcribe(model, recording()?, 16000, 0)?
+        assert lines.len() > 0
+        let text = joined(lines)
+        assert text.contains("best of times")
+        assert text.contains("worst of times")
+    } }
+}
+
+// Review Focus 3: a folder name with spaces and letters outside ASCII.
+@tag("models") @timeout(ms: 120000)
+test "a model folder with spaces and accents loads" {
+    provide { std.sys.Host } { provide { parley.native.C, parley.native.Library.Real, C, Library.Real } {
+        let source = model_folder()
+        let temp = std.r#test.TempDir.with_prefix("parley")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let target = "${temp.path()}/José Núñez/modèles"
+        std.sys.Fs.make_dir_all(target)?
+        for entry in std.sys.Fs.list(source)? {
+            std.sys.Fs.write("$target/${entry.name}", std.sys.Fs.read("$source/${entry.name}")?)?
+        }
+        let model = Library.load(target, ARCH_MEDIUM_STREAMING, [])?
+        assert model >= 0
+        Library.free(model)
+    } }
+}
