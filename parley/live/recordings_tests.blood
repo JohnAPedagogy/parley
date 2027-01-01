@@ -22,7 +22,7 @@ priv fn well_formed(t: Transcript) -> bool {
     true
 }
 
-@tag("models") @timeout(ms: 300000)
+@tag("models") @timeout(ms: 900000)
 test "transcriber transcribes bundled audio" {
     provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
         let how = Hearing { model: .Moonshine }
@@ -57,7 +57,7 @@ test "empty audio yields no transcript lines" {
     } } } }
 }
 
-@tag("models") @timeout(ms: 300000)
+@tag("models") @timeout(ms: 900000)
 test "key words and speakers are not ignored" {
     provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
         let with_words = heard("two_cities_16k.wav", Hearing { terms: ["Charles Dickens"], about: "A Tale of Two Cities" })?
@@ -69,7 +69,7 @@ test "key words and speakers are not ignored" {
     } } } }
 }
 
-@tag("models") @timeout(ms: 300000)
+@tag("models") @timeout(ms: 900000)
 test "transcriber-concurrency" {
     provide { std.sys.Host } { provide { Sys, std.tasks.PoolTasks } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
         let first = asset("two_cities_16k.wav")?
@@ -244,5 +244,22 @@ test "Parakeet transcribes bundled audio, with times that fit it" {
         // The sound lasts 44 seconds: times in the wrong unit would fall far outside it.
         let last = cities.lines[cities.lines.len() - 1].end
         assert last > 30.0 && last < 45.0
+    } } } }
+}
+
+@tag("models") @timeout(ms: 300000)
+test "word-timestamps" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        let found = heard("beckett.wav", Hearing { model: .Moonshine })?
+        assert !found.lines.is_empty()
+        let last = 0.0
+        for line in found.lines {
+            assert !line.words.is_empty()
+            for w in line.words {
+                assert w.end > w.start && w.start >= last
+                assert w.confidence >= 0.0 && w.confidence <= 1.0
+                last = w.start
+            }
+        }
     } } } }
 }

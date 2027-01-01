@@ -3,7 +3,7 @@ namespace parley
 // Turning a recording into a transcript with Moonshine, which cuts long sound into lines itself.
 
 priv fn recording_lines(mut model: Opened, sound: Sound, how: Hearing) -> Vec<parley.moonshine.Line> needs { parley.moonshine.Library } fails { parley.moonshine.Error } {
-    bias(mut model, how)?
+    bias(mut model, how.terms, how.about)?
     parley.moonshine.Library.transcribe(model.handle, sound.samples.view_of(), sound.rate, parley.moonshine.FLAG_NONE)?
 }
 
@@ -45,15 +45,41 @@ priv fn sample_at(sound: Sound, seconds: f64) -> u64 {
     std.num.min((seconds * sound.rate.to_u64().to_f64()).to_u64(), sound.samples.len())
 }
 
+// Who spoke at a time, counted from 1. 0 when the engine did not say.
+priv fn speaker_at(spans: Vec<parley.moonshine.Span>, time: f64) -> u32 {
+    for s in spans {
+        let start = std.f32.to_f64(s.start)
+        if time >= start && time <= start + std.f32.to_f64(s.duration) { return s.speaker + 1 }
+    }
+    0
+}
+
+// Who spoke for longest in a line, counted from 1.
+priv fn main_speaker(spans: Vec<parley.moonshine.Span>) -> u32 {
+    let speaker: u32 = 0
+    let longest: f32 = -1.0
+    for s in spans {
+        if s.duration > longest {
+            longest = s.duration
+            speaker = s.speaker + 1
+        }
+    }
+    speaker
+}
+
 // `sound` starts `before` seconds into what the engine heard.
 priv fn line_of(found: parley.moonshine.Line, sound: Sound, before: f64 = 0.0) -> Line {
     let start = std.f32.to_f64(found.start)
     let end = start + std.f32.to_f64(found.duration)
     let words: Vec<Word> = []
     for w in found.words {
-        words.push(Word { text: w.text.clone(), start: std.f32.to_f64(w.start), end: std.f32.to_f64(w.end), confidence: std.f32.to_f64(w.confidence) })
+        let from = std.f32.to_f64(w.start)
+        let to = std.f32.to_f64(w.end)
+        words.push(Word { text: w.text.clone(), start: from, end: to, speaker: speaker_at(found.spans, (from + to) / 2.0), confidence: std.f32.to_f64(w.confidence) })
     }
-    Line { text: found.text.clone(), start: start, end: end, words: move words, sound: Sound.part(sound, sample_at(sound, std.num.max(0.0, start - before)), sample_at(sound, std.num.max(0.0, end - before))) }
+    let from = sample_at(sound, std.num.max(0.0, start - before))
+    let to = sample_at(sound, std.num.max(0.0, end - before))
+    Line { text: found.text.clone(), start: start, end: end, speaker: main_speaker(found.spans), words: move words, sound: Sound.part(sound, from, to) }
 }
 
 // Long sound for NVIDIA's engines, which do not cut it themselves. As NeMo's longform_inference.py.

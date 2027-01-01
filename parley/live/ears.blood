@@ -36,6 +36,8 @@ struct Listening {
     microphone: bool
     pace: Pace
     flags: u32 = 0
+    terms: Vec<str> = []
+    about: str = ""
     muted: bool = false
     finished: bool = false
     /// Sound that the engine has not had yet.
@@ -50,6 +52,17 @@ struct Listening {
     told: Map<u64, Told> = Map.new<u64, Told>()
     reports: Vec<Heard> = []
     next: u64 = 0
+}
+
+// Gives a listener a turn with its model.
+priv fn turn_of(mut models: Map<str, Opened>, mut l: Listening, last: bool) needs { parley.moonshine.Library, std.sys.Clock } fails { parley.moonshine.Error } {
+    let model = models.remove(l.model).unwrap_or(Opened { handle: -1 })
+    let done = try advance(mut l, mut model, last)
+    models.insert(l.model.clone(), move model)
+    match done {
+        .Ok(_) => {}
+        .Err(e) => fail parley.moonshine.Error { code: e.code, message: e.message.clone() }
+    }
 }
 
 // The engine's number for an open model.
@@ -75,8 +88,8 @@ priv fn take_in(mut l: Listening, sound: Sound) fails { Failure } {
     for x in sound.samples { l.pending.push(x) }
 }
 
-// The settings of a live model: the caller's, and those that listening needs.
-priv fn live_settings(setup: Setup, how: Hearing) -> Vec<Setting> needs { std.sys.Fs } fails { Failure } {
+// The settings of a model: the caller's, and those that the request needs.
+priv fn engine_settings(setup: Setup, how: Hearing) -> Vec<Setting> needs { std.sys.Fs } fails { Failure } {
     let settings: Vec<Setting> = []
     for s in how.settings { settings.push(Setting { name: s.name.clone(), value: s.value.clone() }) }
     let models = "${setup.models}/moonshine/download.moonshine.ai/model"
@@ -114,6 +127,9 @@ priv fn report(mut l: Listening, lines: Vec<parley.moonshine.Line>) {
         if found.complete { done_to = std.num.max(done_to, end) } else {
             keep_from = .Some(std.num.min(keep_from.unwrap_or(start), start))
         }
+        if done && found.speakers_changed {
+            l.reports.push(.Relabelled { line: line_of(found, kept, before) })
+        }
         if done || found.text.is_empty() { continue }
         if found.complete {
             l.reports.push(.Finished { line: line_of(found, kept, before) })
@@ -134,13 +150,14 @@ priv fn report(mut l: Listening, lines: Vec<parley.moonshine.Line>) {
 }
 
 // Gives the engine the sound that waits, and makes a pass if one is due. `last` ends the stream.
-priv fn advance(mut l: Listening, handle: i32, last: bool) needs { parley.moonshine.Library, std.sys.Clock } fails { parley.moonshine.Error } {
+priv fn advance(mut l: Listening, mut model: Opened, last: bool) needs { parley.moonshine.Library, std.sys.Clock } fails { parley.moonshine.Error } {
     if !l.pending.is_empty() {
-        parley.moonshine.Library.add_audio(handle, l.stream, l.pending.view_of(), l.rate)?
+        parley.moonshine.Library.add_audio(model.handle, l.stream, l.pending.view_of(), l.rate)?
         l.given += l.pending.len()
         for x in l.pending { l.kept.push(x) }
         l.pending.clear()
     }
+    let handle = model.handle
     let flags = l.flags
     if last {
         parley.moonshine.Library.stop_stream(handle, l.stream)?
@@ -150,6 +167,7 @@ priv fn advance(mut l: Listening, handle: i32, last: bool) needs { parley.moonsh
         // Without new sound there is nothing to look at.
         if now <= l.pace.passed || !l.pace.due(now) { return }
     }
+    bias(mut model, l.terms, l.about)?
     let timer = std.time.Timer.start()
     let lines = parley.moonshine.Library.transcribe_stream(handle, l.stream, flags)?
     l.pace.cost(timer.elapsed_ns().to_f64() / 1000000000.0)

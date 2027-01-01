@@ -1,0 +1,28 @@
+namespace parley
+
+// The term is not in the recording, so any sign of it comes from the bias, and its absence means the bias is off.
+
+priv fn heard_with(terms: Vec<str>, about: str) -> str needs { std.sys.Fs, std.sys.Env, Speech } fails { Failure, std.sys.IoError } {
+    let boost: Vec<Setting> = [Setting { name: "keyterm_boost", value: "30" }]
+    let how = Hearing { model: .Moonshine, terms: terms.clone(), about: about.clone(), settings: move boost }
+    transcribe(asset("two_cities_16k.wav")?, how)?.text()
+}
+
+const PASSAGE: str = "We will move the rest of the work to Kubernetes this year."
+
+@tag("models") @timeout(ms: 600000)
+test "setKeyterms biases the decoder, and clearing them turns it off" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        assert !heard_with([], "")?.contains("Kubernetes")
+        assert heard_with(["Kubernetes"], "")?.contains("Kubernetes")
+        assert !heard_with([], "")?.contains("Kubernetes")
+    } } } }
+}
+
+@tag("models") @timeout(ms: 600000)
+test "setContext finds the terms in a passage and biases towards them" {
+    provide { std.sys.Host } { provide { Sys } { provide { Device.None, std.Log.Null } { provide { Speech.Live(real_setup()) } {
+        assert heard_with([], PASSAGE)?.contains("Kubernetes")
+        assert !heard_with([], "")?.contains("Kubernetes")
+    } } } }
+}

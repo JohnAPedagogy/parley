@@ -26,6 +26,7 @@ pub shareable service Speech {
     fn ears_feed(ears: u32, sound: Sound) fails { Failure }
     fn ears_hear(ears: u32) -> Heard fails { Failure }
     fn ears_spelling(ears: u32, on: bool) fails { Failure }
+    fn ears_terms(ears: u32, terms: Vec<str>, about: str) fails { Failure }
     fn ears_mute(ears: u32, on: bool)
     fn ears_finish(ears: u32) fails { Failure }
     fn ears_close(ears: u32)

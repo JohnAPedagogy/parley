@@ -30,6 +30,7 @@ pub layer Speech.Scripted(move script: Vec<str>): Speech {
         Heard.Finished { line: Line { text: script[at].clone(), start: at.to_f64(), end: (at + 1).to_f64(), speaker: 1, sound: move sound } }
     }
     fn ears_spelling(ears: u32, on: bool) {}
+    fn ears_terms(ears: u32, terms: Vec<str>, about: str) {}
     fn ears_mute(ears: u32, on: bool) {}
     fn ears_finish(ears: u32) {}
     fn ears_close(ears: u32) {}

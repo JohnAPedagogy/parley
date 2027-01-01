@@ -4,8 +4,8 @@ namespace parley
 
 struct Opened {
     handle: i32
-    /// Whether key words are set on the model, and so must be cleared for a request without any.
-    biased: bool = false
+    /// The key words that are set on the model, so that they are set again only when they change.
+    words: str = ""
 }
 
 priv fn engine_failure(model: str, error: parley.moonshine.Error) -> Failure {
@@ -38,16 +38,18 @@ priv fn open_parakeet(pick: Pick, gpu: bool) -> u64 needs { parley.nemo.Library 
     }
 }
 
-// Sets the request's key words, or clears those of an earlier request.
-priv fn bias(mut model: Opened, how: Hearing) needs { parley.moonshine.Library } fails { parley.moonshine.Error } {
-    let terms = std.text.join(how.terms.clone(), ", ")
-    if !how.about.is_empty() {
-        parley.moonshine.Library.set_context(model.handle, "${how.about}\n$terms", 0)?
-        model.biased = true
-    } else if !terms.is_empty() || model.biased {
-        parley.moonshine.Library.set_keyterms(model.handle, terms)?
-        model.biased = !terms.is_empty()
+// Sets a request's key words, or clears those of an earlier one. The engine keeps them per model, so this comes
+// before each listener's turn.
+priv fn bias(mut model: Opened, terms: Vec<str>, about: str) needs { parley.moonshine.Library } fails { parley.moonshine.Error } {
+    let list = std.text.join(terms.clone(), ", ")
+    let wanted = if about.is_empty() && list.is_empty() { "" } else { "$about\n$list" }
+    if wanted == model.words { return }
+    if !about.is_empty() {
+        parley.moonshine.Library.set_context(model.handle, wanted, 0)?
+    } else {
+        parley.moonshine.Library.set_keyterms(model.handle, list)?
     }
+    model.words = wanted
 }
 
 // Releases the models that are open, when the layer that opened them ends.

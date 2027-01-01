@@ -1,0 +1,15 @@
+namespace parley
+
+// The engine takes the key words as one list with commas between them.
+priv fn one_list(terms: Vec<str>) -> str fails { Failure } {
+    for term in terms {
+        if term.contains(",") { fail Failure.Unsupported { what: "a key term cannot hold a comma: $term" } }
+    }
+    std.text.join(terms.clone(), ", ")
+}
+
+/// Changes the key terms of a listener. `about` is any text that holds unusual words. Empty turns both off.
+pub fn Ears.set_terms(ears: Ears, terms: Vec<str>, about: str = "") needs { Speech } fails { Failure } {
+    let _ = one_list(terms)?
+    Speech.ears_terms(ears.id, terms, about)?
+}

@@ -1,0 +1,25 @@
+namespace parley
+
+// The stand-in engine and its log are in ears_tests.blood.
+
+test "the haveSpeakersChanged flag emits LineSpeakersChanged, and speakers count from 1" {
+    provide { std.sys.MemFs() } { provide { std.sys.Clock.Fixed } {
+        fake_files(true)?
+        provide { Probe.Kept } { provide { parley.moonshine.Library.Fake, parley.nemo.Library.Real, Device.None, std.Log.Null } { provide { Speech.Live(Setup { models: "/m" }) } {
+            let ears = Ears.stream(Hearing { speakers: true })?
+            defer Ears.close(move ears)
+            Probe.will_say([1u64], ["hello"], [true])
+            ears.feed(quiet(8000))?
+            let first = ears.hear()?
+            assert first is .Finished { .. }
+            Probe.will_relabel(1)
+            ears.feed(quiet(8000))?
+            let second = ears.hear()?
+            let speaker = match second {
+                .Relabelled { line } => line.speaker
+                _ => 0u32
+            }
+            assert speaker == 2
+        } } }
+    } }
+}

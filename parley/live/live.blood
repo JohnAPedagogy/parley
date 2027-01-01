@@ -15,8 +15,9 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
     defer close_parakeet(parakeets)
 
     fn ears_open(how: Hearing, microphone: bool) -> u32 fails { Failure } {
+        let _ = one_list(how.terms)?
         let pick = choose(setup, how, true)?
-        let settings = live_settings(setup, how)?
+        let settings = engine_settings(setup, how)?
         let key = opened_name(pick, settings)
         let stream = models.with { mut open =>
             if !open.contains(key) {
@@ -42,7 +43,8 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
             n
         }
         let pace = Pace { interval: how.update_ms.to_f64() / 1000.0 }
-        listening.with { mut all => all.insert(id, Listening { model: key.clone(), name: pick.name.clone(), stream: stream_id, microphone: microphone, pace: pace }) }
+        let listener = Listening { model: key.clone(), name: pick.name.clone(), stream: stream_id, microphone: microphone, pace: pace, terms: how.terms.clone(), about: how.about.clone() }
+        listening.with { mut all => all.insert(id, move listener) }
         id
     }
 
@@ -84,10 +86,7 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
                                 }
                             }
                             .Err(Failure.Ended) => {
-                                let ended = models.with { mut open =>
-                                    let handle = handle_of(open, l.model)
-                                    try advance(mut l, handle, true)
-                                }
+                                let ended = models.with { mut open => try turn_of(mut open, mut l, true) }
                                 match ended {
                                     .Err(e) => failed = .Some(engine_failure(l.name, e))
                                     .Ok(_) => {}
@@ -107,8 +106,7 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
             let .Some(l) = all.remove(ears) else { return .None }
             let l = move l
             let passed: Result<(), parley.moonshine.Error> = models.with { mut open =>
-                let handle = handle_of(open, l.model)
-                if l.finished || l.next < l.reports.len() { .Ok(()) } else { try advance(mut l, handle, false) }
+                if l.finished || l.next < l.reports.len() { .Ok(()) } else { try turn_of(mut open, mut l, false) }
             }
             let outcome: Result<Heard, Failure> = match passed {
                 .Ok(_) => .Ok(next_report(mut l))
@@ -132,6 +130,16 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
         }
     }
 
+    fn ears_terms(ears: u32, terms: Vec<str>, about: str) fails { Failure } {
+        listening.with { mut all =>
+            let .Some(l) = all.remove(ears) else { return }
+            let l = move l
+            l.terms = terms.clone()
+            l.about = about.clone()
+            all.insert(ears, move l)
+        }
+    }
+
     fn ears_mute(ears: u32, on: bool) {
         listening.with { mut all =>
             let .Some(l) = all.remove(ears) else { return }
@@ -147,10 +155,7 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
             let l = move l
             let failed: Option<Failure> = .None
             if !l.finished {
-                let ended = models.with { mut open =>
-                    let handle = handle_of(open, l.model)
-                    try advance(mut l, handle, true)
-                }
+                let ended = models.with { mut open => try turn_of(mut open, mut l, true) }
                 match ended {
                                     .Err(e) => failed = .Some(engine_failure(l.name, e))
                                     .Ok(_) => {}
@@ -183,7 +188,8 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
     }
 
     fn transcribe(sound: Sound, how: Hearing) -> Transcript fails { Failure } {
-        if how.speakers { fail Failure.Unsupported { what: "speakers are not told apart yet" } }
+        let _ = one_list(how.terms)?
+        let settings = if how.speakers { engine_settings(setup, how)? } else { how.settings.clone() }
         let pick = choose(setup, how, false)?
         let lines: Vec<Line> = []
         if !sound.samples.is_empty() && pick.model == .Parakeet {
@@ -199,10 +205,10 @@ pub layer Speech.Live(move setup: Setup): Speech needs { Device, std.sys.Fs, std
                 .Err(e) => fail e
             }
         } else if !sound.samples.is_empty() {
-            let key = opened_name(pick, how.settings)
+            let key = opened_name(pick, settings)
             let found = models.with { mut open =>
                 if !open.contains(key) {
-                    let handle = open_moonshine(pick, how.settings)?
+                    let handle = open_moonshine(pick, settings)?
                     open.insert(key.clone(), Opened { handle: handle })
                 }
                 let model = open.remove(key).unwrap_or(Opened { handle: -1 })

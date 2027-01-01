@@ -13,10 +13,18 @@ struct Seen {
     say: Vec<u64> = []
     words: Vec<str> = []
     done: Vec<bool> = []
+    /// The speaker, from 0, that the next pass says has changed.
+    relabel: Option<u32> = .None
 }
 
-priv fn line_said(id: u64, text: str, done: bool) -> parley.moonshine.Line {
-    parley.moonshine.Line { id: id, text: text.clone(), start: 0.0, duration: 0.01, complete: done, is_new: false, updated: false, text_changed: false, speakers_changed: false, words: [], spans: [] }
+priv fn line_said(id: u64, text: str, done: bool, relabel: Option<u32>) -> parley.moonshine.Line {
+    parley.moonshine.Line { id: id, text: text.clone(), start: 0.0, duration: 0.01, complete: done, is_new: false, updated: false, text_changed: false, speakers_changed: relabel.is_some(), words: [], spans: spoken_by(relabel) }
+}
+
+priv fn spoken_by(speaker: Option<u32>) -> Vec<parley.moonshine.Span> {
+    let spans: Vec<parley.moonshine.Span> = []
+    if speaker is .Some(n) { spans.push(parley.moonshine.Span { start: 0.0, duration: 0.01, speaker: n, from: 0, to: 5 }) }
+    spans
 }
 
 // The log of the stand-in, which the tests read and fill.
@@ -28,6 +36,7 @@ shareable service Probe {
     fn passed(flags: u32) -> Vec<parley.moonshine.Line>
     fn will_say(ids: Vec<u64>, words: Vec<str>, done: Vec<bool>)
     fn loads() -> u64
+    fn will_relabel(speaker: u32)
     fn folder() -> str
     fn arch() -> u32
     fn option(name: str) -> str
@@ -54,7 +63,7 @@ layer Probe.Kept: Probe {
             s.passes += 1
             s.flags = flags
             let lines: Vec<parley.moonshine.Line> = []
-            for i in 0..s.say.len() { lines.push(line_said(s.say[i], s.words[i], s.done[i])) }
+            for i in 0..s.say.len() { lines.push(line_said(s.say[i], s.words[i], s.done[i], s.relabel)) }
             lines
         }
     }
@@ -65,6 +74,7 @@ layer Probe.Kept: Probe {
             s.done = done.clone()
         }
     }
+    fn will_relabel(speaker: u32) { seen.with { mut s => s.relabel = .Some(speaker) } }
     fn loads() -> u64 { seen.with { mut s => s.loads.len() } }
     fn folder() -> str { seen.with { mut s => if s.loads.is_empty() { "" } else { s.loads[0].clone() } } }
     fn arch() -> u32 { seen.with { mut s => s.arch } }

@@ -1,0 +1,14 @@
+namespace parley
+
+test "a term containing the delimiter is rejected" {
+    provide { Speech.Scripted([]) } {
+        let ears = Ears.stream()?
+        defer Ears.close(move ears)
+        let refused = try { ears.set_terms(["Kubernetes,Ceph"])?
+            false } catch {
+            Failure.Unsupported { what } => true
+            e => false
+        }
+        assert refused
+    }
+}
