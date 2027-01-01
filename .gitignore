@@ -1,0 +1,5 @@
+.superpowers/
+*.exe
+*.pdb
+*.obj
+target/
