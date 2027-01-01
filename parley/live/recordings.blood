@@ -21,3 +21,85 @@ priv fn line_of(found: parley.moonshine.Line, sound: Sound) -> Line {
     }
     Line { text: found.text.clone(), start: start, end: end, words: move words, sound: Sound.part(sound, sample_at(sound, start), sample_at(sound, end)) }
 }
+
+// Long sound for NVIDIA's engines, which do not cut it themselves. As NeMo's longform_inference.py.
+
+/// A stretch of samples to read, and the part of it whose words are kept. Each interval leaves out its end.
+@derive(Copy)
+struct Piece {
+    read_from: u64
+    read_to: u64
+    keep_from: u64
+    keep_to: u64
+}
+
+// Lines of speech made from single words.
+struct Segment {
+    text: str
+    start: f64
+    end: f64
+}
+
+// Cuts `samples` into pieces of `chunk` seconds with `context` seconds of overlap, on whole encoder frames.
+priv fn chunks(samples: u64, rate: u32, chunk: f64, context: f64, frame: u64) -> Vec<Piece> fails { Failure } {
+    let usable = samples > 0 && rate > 0 && frame > 0
+    if !(usable && std.f64.is_finite(chunk) && chunk > 0.0 && std.f64.is_finite(context) && context >= 0.0) {
+        fail Failure.Unsupported { what: "the sound, chunk and context must be positive and finite" }
+    }
+    let per_frame = rate.to_u64().to_f64() / frame.to_f64()
+    let size = std.num.max(1u64, std.f64.ceil(chunk * per_frame).to_u64()) * frame
+    let around = std.f64.ceil(context * per_frame).to_u64() * frame
+    let plan: Vec<Piece> = []
+    let start: u64 = 0
+    while start < samples {
+        // A remainder shorter than two frames joins the piece before it.
+        let last = samples < start + size + 2 * frame
+        let keep_to = if last { samples } else { start + size }
+        plan.push(Piece {
+            read_from: if start > around { start - around } else { 0 }
+            read_to: std.num.min(samples, keep_to + around)
+            keep_from: start
+            keep_to: keep_to
+        })
+        start = keep_to
+    }
+    plan
+}
+
+// The words whose middle lies in what the piece keeps, timed from the start of the whole sound.
+priv fn owned(words: Vec<Word>, piece: Piece, rate: u32, last: bool) -> Vec<Word> fails { Failure } {
+    let per_second = rate.to_u64().to_f64()
+    let offset = piece.read_from.to_f64() / per_second
+    let kept: Vec<Word> = []
+    for w in words {
+        if !(std.f64.is_finite(w.start) && std.f64.is_finite(w.end) && w.start >= 0.0 && w.end >= w.start) {
+            fail Failure.Unsupported { what: "a word has no usable times" }
+        }
+        // Twice the middle, in whole samples, so that neighbouring pieces agree at their shared edge.
+        let twice = 2 * piece.read_from + ((w.start + w.end) * per_second + 0.5).to_u64()
+        if 2 * piece.keep_from <= twice && (last || twice < 2 * piece.keep_to) {
+            kept.push(Word { text: w.text.clone(), start: offset + w.start, end: offset + w.end, speaker: w.speaker, confidence: w.confidence })
+        }
+    }
+    kept
+}
+
+// Ends a line after a word that ends in one of `ends`, or before a silence of `gap` seconds (0 for no such limit).
+priv fn segments(words: Vec<Word>, ends: str, gap: f64) -> Vec<Segment> {
+    let all: Vec<Segment> = []
+    let open = false
+    for w in words {
+        if open && gap > 0.0 && w.start - all[all.len() - 1].end >= gap { open = false }
+        if open {
+            let n = all.len() - 1
+            all[n].text.push(" ")
+            all[n].text.push(w.text)
+            all[n].end = w.end
+        } else {
+            all.push(Segment { text: w.text.clone(), start: w.start, end: w.end })
+            open = true
+        }
+        if !w.text.is_empty() && ends.contains(w.text[w.text.floor_char_boundary(w.text.len() - 1)..w.text.len()]) { open = false }
+    }
+    all
+}

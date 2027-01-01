@@ -84,3 +84,150 @@ test "transcriber-concurrency" {
         assert both
     } } } }
 }
+
+// The long-recording tests, carried from NeMo's test_longform_inference.py.
+
+// Whether the pieces cover every sample once, in order, and each reads around what it keeps.
+priv fn tiles(plan: Vec<Piece>, samples: u64, frame: u64) -> bool {
+    if plan.is_empty() || plan[0].keep_from != 0 || plan[plan.len() - 1].keep_to != samples { return false }
+    for i in 0..plan.len() {
+        let p = plan[i]
+        if !(p.read_from <= p.keep_from && p.keep_from < p.keep_to && p.keep_to <= p.read_to && p.read_to <= samples) { return false }
+        if p.read_from % frame != 0 { return false }
+        if i > 0 && plan[i - 1].keep_to != p.keep_from { return false }
+    }
+    true
+}
+
+priv fn word(text: str, start: f64, end: f64) -> Word { Word { text: text.clone(), start: start, end: end } }
+
+priv fn close_to(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.000001 }
+
+// How many pieces claim a word, when each piece that can hear it times it from its own start.
+priv fn owners(plan: Vec<Piece>, first: u64, last: u64, rate: u32) -> u64 fails { Failure } {
+    let found: u64 = 0
+    let per_second = rate.to_u64().to_f64()
+    for p in plan {
+        if first < p.read_from || last > p.read_to { continue }
+        let heard: Vec<Word> = [word("w", (first - p.read_from).to_f64() / per_second, (last - p.read_from).to_f64() / per_second)]
+        found += owned(heard, p, rate, p.keep_to == plan[plan.len() - 1].keep_to)?.len()
+    }
+    found
+}
+
+test "chunk plan owns every sample once" {
+    for samples in [1u64, 15999, 16000, 480001, 9600000] {
+        assert tiles(chunks(samples, 16000, 30.0, 2.0, 1280)?, samples, 1280)
+    }
+}
+
+test "invalid chunk configuration" {
+    for size in [0.0f64, -1.0, std.f64.NAN] {
+        let refused: Option<Vec<Piece>> = try chunks(100, 10, size, 2.0, 1)
+        assert refused is .None
+    }
+    for context in [-1.0f64, std.f64.INFINITY] {
+        let refused: Option<Vec<Piece>> = try chunks(100, 10, 30.0, context, 1)
+        assert refused is .None
+    }
+}
+
+test "word selection keeps real repetitions and exact start times" {
+    let plan = chunks(600, 10, 30.0, 2.0, 1)?
+    let first: Vec<Word> = [word("yes", 29.2, 29.4), word("yes", 29.5, 29.7), word("later", 30.2, 30.4)]
+    let second: Vec<Word> = [word("yes", 1.5, 1.7), word("later", 2.2, 2.4)]
+    let words = owned(first, plan[0], 10, false)?
+    for w in owned(second, plan[1], 10, true)? { words.push(w.clone()) }
+    assert words.len() == 3
+    assert words[0].text == "yes" && words[1].text == "yes" && words[2].text == "later"
+    assert close_to(words[1].start, 29.5) && close_to(words[1].end, 29.7)
+    assert close_to(words[2].start, 30.2)
+    assert close_to(first[1].start, 29.5)
+}
+
+test "chunk plan has no cumulative timestamp drift" {
+    let plan = chunks(16000 * 30000, 16000, 299.0, 1.0, 1280)?
+    assert plan[100].keep_from == 100 * plan[0].keep_to
+    assert plan[100].keep_from % 1280 == 0
+    assert plan[100].read_from % 1280 == 0
+}
+
+test "word ownership uses half open intervals" {
+    let plan = chunks(60, 1, 30.0, 2.0, 1)?
+    assert owned([word("boundary", 29.0, 31.0)], plan[0], 1, false)?.is_empty()
+    let words = owned([word("boundary", 1.0, 3.0)], plan[1], 1, true)?
+    assert words.len() == 1 && close_to(words[0].start, 29.0)
+}
+
+test "last chunk keeps words timed past the source end" {
+    let plan = chunks(45, 1, 30.0, 2.0, 1)?
+    let words = owned([word("last", 15.0, 21.0)], plan[1], 1, true)?
+    assert words.len() == 1 && words[0].text == "last" && close_to(words[0].start, 43.0) && close_to(words[0].end, 49.0)
+}
+
+test "frame timed word on a chunk boundary has one owner" {
+    let frame: u64 = 1280
+    let plan = chunks(16000 * 3, 16000, 0.8, 0.16, frame)?
+    for boundary in [plan[1].keep_from, plan[2].keep_from] {
+        for half in [0u64, 1, 2] {
+            assert owners(plan, boundary - half * frame, boundary + half * frame, 16000)? == 1
+        }
+    }
+}
+
+test "word midpoints on half samples have one owner whatever the read offset" {
+    let plan = chunks(40, 10, 0.3, 0.1, 1)?
+    for sample in 0..40 {
+        assert owners(plan, sample, sample + 1, 10)? == 1
+    }
+}
+
+test "short remainder joins the previous chunk" {
+    for samples in [12960u64, 51360] {
+        let plan = chunks(samples, 16000, 0.8, 0.0, 640)?
+        let last = plan[plan.len() - 1]
+        assert plan.len() == samples / 12800
+        assert last.keep_from == samples - 12960 && last.keep_to == samples
+        assert tiles(plan, samples, 640)
+        for i in 0..plan.len() {
+            assert plan[i].read_to - plan[i].read_from >= 1280
+            if i > 0 { assert plan[i - 1].read_to <= plan[i].read_from }
+        }
+    }
+}
+
+test "no final read reaches into the previous chunk without context" {
+    // Tails of 0.375, 1, 1.5, 2, 3 and 4 frames after 15360 samples.
+    for tail in [480u64, 1280, 1920, 2560, 3840, 5120] {
+        let samples = 15360 + tail
+        let plan = chunks(samples, 16000, 0.96, 0.0, 1280)?
+        assert plan.len() == if tail < 2560 { 1 } else { 2 }
+        for i in 1..plan.len() { assert plan[i - 1].read_to <= plan[i].read_from }
+        assert plan[plan.len() - 1].keep_to == samples
+    }
+}
+
+test "final window with two encoder frames reads only its context" {
+    for context in [0.0f64, 0.16] {
+        let plan = chunks(28800, 16000, 0.9, context, 1280)?
+        assert plan.len() == 2
+        assert plan[1].keep_from == plan[0].keep_to && plan[1].keep_to == 28800
+        assert plan[1].read_from == plan[1].keep_from - (context * 16000.0 + 0.5).to_u64()
+    }
+}
+
+priv fn three_words() -> Vec<Word> { [word("e", 0.0, 1.0), word("e.", 3.0, 7.0), word("e?", 10.0, 15.0)] }
+
+test "segments end at end marks" {
+    let lines = segments(three_words(), ".!?", 0.0)
+    assert lines.len() == 2
+    assert lines[0].text == "e e." && close_to(lines[0].start, 0.0) && close_to(lines[0].end, 7.0)
+    assert lines[1].text == "e?" && close_to(lines[1].start, 10.0) && close_to(lines[1].end, 15.0)
+}
+
+test "segments end at long gaps" {
+    let lines = segments(three_words(), "", 10.0)
+    assert lines.len() == 1
+    assert lines[0].text == "e e. e?" && close_to(lines[0].end, 15.0)
+    assert segments(three_words(), "", 3.0).len() == 2
+}
