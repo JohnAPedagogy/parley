@@ -1,0 +1,6 @@
+/// A Python that runs beside the program, for what only the Python code of the two projects can do.
+Package {
+    name: "parley.python"
+    caps: [.Process]
+    test_caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Random, .Net, .Scheduler]
+}

@@ -1,0 +1,129 @@
+namespace parley.python
+
+// With a plain Python in place of one that has NeMo.
+
+priv fn failure_of(mut python: Session, code: str) -> str needs { std.sys.Process } {
+    match try python.run(code) {
+        .Ok(_) => ""
+        .Err(e) => "${e.kind}: ${e.message}"
+    }
+}
+
+@timeout(ms: 120000)
+test "a Python on Windows answers, and remembers its variables" {
+    provide { std.sys.Host } {
+        let python = open()?
+        defer Session.close(move python)
+        python.run("x = 2")?
+        python.run("x = x * 21")?
+        assert python.get<u64>("x")? == 42
+        python.set("name", "Ceph")?
+        assert python.get<str>("name + ' cluster'")? == "Ceph cluster"
+        // What Python code prints does not disturb the answers.
+        python.run("print('noise')")?
+        assert python.get<u64>("len(name)")? == 4
+    }
+}
+
+@timeout(ms: 120000)
+test "text handed over is data, not code" {
+    provide { std.sys.Host } {
+        let python = open()?
+        defer Session.close(move python)
+        let said = "'); raise SystemExit  # \"\n"
+        python.set("heard", said)?
+        assert python.get<str>("heard")? == said
+    }
+}
+
+@timeout(ms: 120000)
+test "arrays go both ways" {
+    provide { std.sys.Host } {
+        let python = open()?
+        defer Session.close(move python)
+        python.set_array("sound", [0.5, -0.25, 1.0, 0.0, 0.125, -1.0], [2, 3])?
+        python.run("doubled = [v * 2 for v in sound.flatten().tolist()] if hasattr(sound, 'flatten') else [v * 2 for v in sound]")?
+        assert python.get<f64>("doubled[1]")? == -0.5
+        let back = python.array("sound")?
+        assert back.shape.len() == 2 && back.shape[0] == 2 && back.shape[1] == 3
+        assert back.values.len() == 6 && back.values[4] == 0.125
+    }
+}
+
+@timeout(ms: 120000)
+test "an exception becomes an error, and the session goes on" {
+    provide { std.sys.Host } {
+        let python = open()?
+        defer Session.close(move python)
+        assert failure_of(mut python, "raise ValueError('no such model')") == "ValueError: no such model"
+        assert python.get<u64>("1 + 1")? == 2
+    }
+}
+
+@timeout(ms: 120000)
+test "a whole program runs with its arguments" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("py")?
+        defer closed(move dir)
+        let script = std.path.join(dir.path(), "job.py")
+        let out = std.path.join(dir.path(), "got.txt")
+        std.sys.write_text(script, "import sys\nopen(sys.argv[1], 'w').write(' '.join(sys.argv[2:]))\n")?
+        let python = open()?
+        defer Session.close(move python)
+        python.script([script.clone(), out.clone(), "--rounds", "3"])?
+        assert std.sys.Fs.read_text(out)? == "--rounds 3"
+    }
+}
+
+priv fn closed(move dir: std.r#test.TempDir) needs { std.sys.Fs } {
+    try { std.r#test.TempDir.close(move dir)? } catch { _ => {} }
+}
+
+@timeout(ms: 120000)
+test "a missing or dying Python is reported" {
+    provide { std.sys.Host } {
+        match try open(["no-such-python-here"]) {
+            .Ok(python) => {
+                Session.close(move python)
+                assert false
+            }
+            .Err(e) => assert e.kind == "Missing"
+        }
+        let python = open()?
+        defer Session.close(move python)
+        assert failure_of(mut python, "import os; os._exit(3)").starts_with("Gone: ")
+    }
+}
+
+@timeout(ms: 120000)
+test "statements that were started are waited for by the next call" {
+    provide { std.sys.Host } {
+        let python = open()?
+        defer Session.close(move python)
+        python.start("import time; time.sleep(1); x = 5")?
+        assert python.get<u64>("x")? == 5
+    }
+}
+
+@timeout(ms: 120000)
+test "closing stops a busy Python" {
+    provide { std.sys.Host } {
+        let python = open()?
+        defer Session.close(move python)
+        // The test would run out of time if closing waited for this.
+        python.start("import time; time.sleep(600)")?
+    }
+}
+
+@timeout(ms: 120000)
+test "a Python in WSL answers" {
+    provide { std.sys.Host } {
+        match try open(["wsl.exe", "-e", "python3"]) {
+            .Err(e) => std.sys.Stdio.eprintln("no WSL here: ${e.message}")
+            .Ok(python) => {
+                defer Session.close(move python)
+                assert python.get<str>("__import__('sys').platform")? == "linux"
+            }
+        }
+    }
+}

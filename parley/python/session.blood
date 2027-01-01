@@ -1,0 +1,251 @@
+namespace parley.python
+
+// The program that runs in Python. A request is one line of JSON and then raw bytes; so is an answer. What the code
+// prints goes to the error output.
+const SERVER: str = r"import array, json, runpy, sys, traceback
+inp, out = sys.stdin.buffer, sys.stdout.buffer
+sys.stdout = sys.stderr
+space = {'__name__': '__session__'}
+def numbers(raw, shape):
+    try:
+        import numpy
+        return numpy.frombuffer(raw, dtype='<f4').reshape(shape).copy()
+    except ImportError:
+        return array.array('f', raw)
+def answer(head, payload=b''):
+    head['bytes'] = len(payload)
+    out.write(json.dumps(head).encode() + b'\n' + payload)
+    out.flush()
+answer({'ok': True})
+while True:
+    line = inp.readline()
+    if not line:
+        break
+    try:
+        ask = json.loads(line)
+        raw = inp.read(ask['bytes'])
+        op, text = ask['op'], ask['text']
+        if op == 'quit':
+            break
+        head, payload = {'ok': True}, b''
+        if op == 'run':
+            exec(text, space)
+        elif op == 'set':
+            space[text] = json.loads(raw)
+        elif op == 'array_in':
+            space[text] = numbers(raw, ask['shape'] or [len(raw) // 4])
+        elif op == 'get':
+            payload = json.dumps(eval(text, space)).encode()
+        elif op == 'array_out':
+            value = eval(text, space)
+            if hasattr(value, 'detach'):
+                value = value.detach().cpu().numpy()
+            if hasattr(value, 'shape'):
+                head['shape'] = list(value.shape)
+                payload = value.astype('<f4').tobytes()
+            else:
+                value = array.array('f', value)
+                head['shape'] = [len(value)]
+                payload = value.tobytes()
+        elif op == 'script':
+            sys.argv = json.loads(raw)
+            runpy.run_path(sys.argv[0], run_name='__main__')
+        answer(head, payload)
+    except BaseException as e:
+        if isinstance(e, SystemExit) and e.code in (None, 0):
+            answer({'ok': True})
+        else:
+            answer({'ok': False, 'kind': type(e).__name__, 'message': str(e), 'trace': traceback.format_exc()})
+"
+
+/// A Python that runs beside the program and remembers its variables. It must be closed.
+pub linear struct Session {
+    priv child: std.sys.IoChild
+    priv unread: Vec<u8>
+    /// Answers that are still to come, from statements that were started and not waited for.
+    priv pending: u64
+}
+
+/// Numbers from Python, such as the raw scores of a model.
+pub struct Array {
+    pub shape: Vec<u64>
+    pub values: Vec<f32>
+}
+
+/// What went wrong in Python: the name of the exception, its message, and where it happened.
+@derive(Show)
+pub struct Error {
+    pub kind: str
+    pub message: str
+    pub trace: str = ""
+}
+
+@derive(std.Json)
+priv struct Ask {
+    op: str
+    text: str
+    shape: Vec<u64>
+    bytes: u64
+}
+
+priv fn gone(why: str) -> Error { Error { kind: "Gone", message: why.clone() } }
+
+priv fn missing(why: str) -> Error { Error { kind: "Missing", message: why.clone() } }
+
+/// Starts a Python that stays open, on Windows or in WSL. `command` is what starts it.
+pub fn open(command: Vec<str> = ["python"]) -> Session needs { std.sys.Process } fails { Error } {
+    if command.is_empty() { fail missing("no command was given") }
+    let cmd = std.sys.command(command[0])
+    for i in 1..command.len() { std.sys.arg(mut cmd, command[i].clone()) }
+    for a in ["-u", "-c", SERVER] { std.sys.arg(mut cmd, a.clone()) }
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Inherit
+    let child = try { std.sys.spawn_io(cmd, options)? } catch { e => fail missing("Python cannot be started: $e") }
+    let python = Session { child: move child, unread: [], pending: 0 }
+    // The first answer says that it is listening.
+    let started = try answer_of(mut python)
+    match move started {
+        .Ok(_) => python
+        .Err(e) => {
+            Session.close(move python)
+            fail missing("Python did not start: ${e.message}")
+        }
+    }
+}
+
+// Reads until there are `count` unread bytes, or until the first line end if `count` is 0.
+priv fn fill(mut s: Session, count: u64) needs { std.sys.Process } fails { Error } {
+    loop () {
+        if count == 0 && s.unread.contains(10u8) { break }
+        if count > 0 && s.unread.len() >= count { break }
+        let more = std.bytes.Bytes.new()
+        let got = try { s.child.read_stdout_some(mut more)? } catch { e => fail gone("Python cannot be read: $e") }
+        if got == 0 { fail gone("Python has ended") }
+        let part = std.bytes.Bytes.into_vec(move more)
+        for b in part { s.unread.push(b) }
+        continue()
+    }
+}
+
+priv fn take(mut s: Session, count: u64) -> Vec<u8> {
+    let head = s.unread.slice(0, count)
+    s.unread = s.unread.slice(count, s.unread.len())
+    head
+}
+
+// What came back for one request: the numbers in the head line, and the bytes after it.
+priv struct Got {
+    shape: Vec<u64>
+    payload: Vec<u8>
+}
+
+priv fn answer_of(mut s: Session) -> Got needs { std.sys.Process } fails { Error } {
+    fill(mut s, 0)?
+    let end: u64 = 0
+    while s.unread[end] != 10u8 { end += 1 }
+    let line = take(mut s, end + 1)
+    let head = try { std.json.Value.parse_bytes(line.view_of())? } catch { _ => fail gone("Python answered with something else") }
+    let size: u64 = 0
+    if head.get_view("bytes") is .Some(n) { size = n.as_u64() ?? 0 }
+    if size > 0 { fill(mut s, size)? }
+    let payload = take(mut s, size)
+    let ok = if head.get_view("ok") is .Some(v) { v.as_bool() ?? false } else { false }
+    if !ok {
+        fail Error { kind: field(head, "kind"), message: field(head, "message"), trace: field(head, "trace") }
+    }
+    let shape: Vec<u64> = []
+    if head.get_view("shape") is .Some(all) {
+        for i in 0..all.len() { if all.at_view(i) is .Some(n) { shape.push(n.as_u64() ?? 0) } }
+    }
+    Got { shape: move shape, payload: move payload }
+}
+
+priv fn field(head: std.json.Value, key: str) -> str {
+    let .Some(v) = head.get_view(key) else { return "" }
+    v.as_str() ?? ""
+}
+
+priv fn send(mut s: Session, op: str, text: str, shape: Vec<u64>, raw: [u8]) needs { std.sys.Process } fails { Error } {
+    let line = std.json.encode(Ask { op: op.clone(), text: text.clone(), shape: shape.clone(), bytes: raw.len() })
+    line.push("\n")
+    try {
+        s.child.write_all(std.bytes.of_str(line))?
+        if !raw.is_empty() { s.child.write_all(raw)? }
+    } catch { e => fail gone("Python cannot be spoken to: $e") }
+}
+
+priv fn call(mut s: Session, op: str, text: str, shape: Vec<u64>, raw: [u8]) -> Got needs { std.sys.Process } fails { Error } {
+    send(mut s, op, text, shape, raw)?
+    // What was started earlier answers first, and its failure is reported here.
+    while s.pending > 0 {
+        s.pending -= 1
+        let _ = answer_of(mut s)?
+    }
+    answer_of(mut s)?
+}
+
+/// Runs Python statements.
+pub fn Session.run(mut s: Session, code: str) needs { std.sys.Process } fails { Error } {
+    let _ = call(mut s, "run", code, [], [])?
+}
+
+/// Starts Python statements without waiting for them. The next call waits for them first.
+pub fn Session.start(mut s: Session, code: str) needs { std.sys.Process } fails { Error } {
+    send(mut s, "run", code, [], [])?
+    s.pending += 1
+}
+
+/// Hands a value to Python under a name.
+pub fn Session.set<T: std.Json>(mut s: Session, name: str, value: T) needs { std.sys.Process } fails { Error } {
+    let _ = call(mut s, "set", name, [], std.bytes.of_str(std.json.encode(value)).view_of())?
+}
+
+/// Hands numbers to Python as an array, such as the samples of a sound. An empty shape means one row.
+pub fn Session.set_array(mut s: Session, name: str, values: Vec<f32>, shape: Vec<u64> = []) needs { std.sys.Process } fails { Error } {
+    let raw: Vec<u8> = []
+    for x in values {
+        let bits = std.f32.to_bits(x)
+        raw.push((bits % 256).to_u8())
+        raw.push(((bits >> 8) % 256).to_u8())
+        raw.push(((bits >> 16) % 256).to_u8())
+        raw.push((bits >> 24).to_u8())
+    }
+    let _ = call(mut s, "array_in", name, shape, raw.view_of())?
+}
+
+/// Brings the value of a Python expression over.
+pub fn Session.get<T: std.Json>(mut s: Session, expression: str) -> T needs { std.sys.Process } fails { Error } {
+    let got = call(mut s, "get", expression, [], [])?
+    let text = try { std.bytes.to_str(got.payload.view_of())? } catch { _ => fail gone("the value is not text") }
+    try { std.json.decode<T>(text)? } catch { _ => fail Error { kind: "TypeError", message: "the value of $expression is of another type" } }
+}
+
+/// Brings an array or a tensor over.
+pub fn Session.array(mut s: Session, expression: str) -> Array needs { std.sys.Process } fails { Error } {
+    let got = call(mut s, "array_out", expression, [], [])?
+    let values: Vec<f32> = []
+    for i in 0..got.payload.len() / 4 {
+        let at = i * 4
+        let bits = got.payload[at].to_u32() | (got.payload[at + 1].to_u32() << 8) | (got.payload[at + 2].to_u32() << 16) | (got.payload[at + 3].to_u32() << 24)
+        values.push(std.f32.from_bits(bits))
+    }
+    Array { shape: got.shape.clone(), values: move values }
+}
+
+/// Runs a whole Python program, and waits until it is done.
+pub fn Session.script(mut s: Session, args: Vec<str>) needs { std.sys.Process } fails { Error } {
+    if args.is_empty() { fail Error { kind: "ValueError", message: "no program was named" } }
+    let _ = call(mut s, "script", "", [], std.bytes.of_str(std.json.encode(args)).view_of())?
+}
+
+/// Ends Python, and stops work that is still going on.
+pub fn Session.close(move s: Session) needs { std.sys.Process } {
+    let Session { child, unread, pending } = s
+    let asked = try { child.write_all(std.bytes.of_str("{\"op\":\"quit\",\"text\":\"\",\"shape\":[],\"bytes\":0}\n"))? }
+    child.close_stdin()
+    let ended = try child.wait_within(5000000000)
+    match move ended {
+        .Ok(.Some(_)) => { try { let _ = std.sys.IoChild.close(move child)? } catch { _ => {} } }
+        _ => std.sys.IoChild.abort(move child)
+    }
+}
